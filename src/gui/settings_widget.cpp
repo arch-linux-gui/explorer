@@ -404,35 +404,13 @@ bool SettingsWidget::enableMultilibInPacmanConf()
     }
     file.close();
 
-    // Write back to file using pkexec for elevated privileges
-    QString tempFile = "/tmp/pacman.conf.tmp";
-    QFile temp(tempFile);
-    if (!temp.open(QIODevice::WriteOnly | QIODevice::Text))
-    {
-        spdlog::error("Failed to create temporary file");
-        return false;
-    }
-
-    QTextStream out(&temp);
-    for (const QString& line : lines)
-    {
-        out << line << "\n";
-    }
-    temp.close();
-
-    // Use pkexec to copy the file with elevated privileges
-    QProcess process;
-    process.start("pkexec", QStringList() << "cp" << tempFile << "/etc/pacman.conf");
-    process.waitForFinished(30000);  // 30 second timeout
-
-    if (process.exitCode() != 0)
+    // Write back with elevated privileges (piped to pkexec, no temp file)
+    if (!PacmanConf::writeSystemConfig(lines))
     {
         spdlog::error("Failed to update pacman.conf with elevated privileges");
-        QFile::remove(tempFile);
         return false;
     }
 
-    QFile::remove(tempFile);
     spdlog::info("Successfully enabled multilib repository");
     return true;
 }
@@ -480,35 +458,13 @@ bool SettingsWidget::disableMultilibInPacmanConf()
     }
     file.close();
 
-    // Write back to file using pkexec for elevated privileges
-    QString tempFile = "/tmp/pacman.conf.tmp";
-    QFile temp(tempFile);
-    if (!temp.open(QIODevice::WriteOnly | QIODevice::Text))
-    {
-        spdlog::error("Failed to create temporary file");
-        return false;
-    }
-
-    QTextStream out(&temp);
-    for (const QString& line : lines)
-    {
-        out << line << "\n";
-    }
-    temp.close();
-
-    // Use pkexec to copy the file with elevated privileges
-    QProcess process;
-    process.start("pkexec", QStringList() << "cp" << tempFile << "/etc/pacman.conf");
-    process.waitForFinished(30000);  // 30 second timeout
-
-    if (process.exitCode() != 0)
+    // Write back with elevated privileges (piped to pkexec, no temp file)
+    if (!PacmanConf::writeSystemConfig(lines))
     {
         spdlog::error("Failed to update pacman.conf with elevated privileges");
-        QFile::remove(tempFile);
         return false;
     }
 
-    QFile::remove(tempFile);
     spdlog::info("Successfully disabled multilib repository");
     return true;
 }
@@ -578,35 +534,13 @@ bool SettingsWidget::enableChaoticAurInPacmanConf()
         lines.append("Include = /etc/pacman.d/chaotic-mirrorlist");
     }
 
-    // Write back to file using pkexec for elevated privileges
-    QString tempFile = "/tmp/pacman.conf.tmp";
-    QFile temp(tempFile);
-    if (!temp.open(QIODevice::WriteOnly | QIODevice::Text))
-    {
-        spdlog::error("Failed to create temporary file");
-        return false;
-    }
-
-    QTextStream out(&temp);
-    for (const QString& line : lines)
-    {
-        out << line << "\n";
-    }
-    temp.close();
-
-    // Use pkexec to copy the file with elevated privileges
-    QProcess process;
-    process.start("pkexec", QStringList() << "cp" << tempFile << "/etc/pacman.conf");
-    process.waitForFinished(30000);  // 30 second timeout
-
-    if (process.exitCode() != 0)
+    // Write back with elevated privileges (piped to pkexec, no temp file)
+    if (!PacmanConf::writeSystemConfig(lines))
     {
         spdlog::error("Failed to update pacman.conf with elevated privileges");
-        QFile::remove(tempFile);
         return false;
     }
 
-    QFile::remove(tempFile);
     spdlog::info("Successfully enabled chaotic-aur repository");
     return true;
 }
@@ -661,35 +595,13 @@ bool SettingsWidget::disableChaoticAurInPacmanConf()
     }
     file.close();
 
-    // Write back to file using pkexec for elevated privileges
-    QString tempFile = "/tmp/pacman.conf.tmp";
-    QFile temp(tempFile);
-    if (!temp.open(QIODevice::WriteOnly | QIODevice::Text))
-    {
-        spdlog::error("Failed to create temporary file");
-        return false;
-    }
-
-    QTextStream out(&temp);
-    for (const QString& line : lines)
-    {
-        out << line << "\n";
-    }
-    temp.close();
-
-    // Use pkexec to copy the file with elevated privileges
-    QProcess process;
-    process.start("pkexec", QStringList() << "cp" << tempFile << "/etc/pacman.conf");
-    process.waitForFinished(30000);  // 30 second timeout
-
-    if (process.exitCode() != 0)
+    // Write back with elevated privileges (piped to pkexec, no temp file)
+    if (!PacmanConf::writeSystemConfig(lines))
     {
         spdlog::error("Failed to update pacman.conf with elevated privileges");
-        QFile::remove(tempFile);
         return false;
     }
 
-    QFile::remove(tempFile);
     spdlog::info("Successfully disabled chaotic-aur repository");
     return true;
 }
@@ -987,12 +899,20 @@ void SettingsWidget::onSetupChaoticClicked()
     m_setupChaoticButton->setEnabled(false);
 
     // Use a shell script to download and install chaotic-aur packages
-    // This follows the official installation guide from aur.chaotic.cx
-    QString script = "cd /tmp && "
-                     "rm -f chaotic-keyring.pkg.tar.zst chaotic-mirrorlist.pkg.tar.zst && "
-                     "curl -L -O https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-keyring.pkg.tar.zst && "
-                     "curl -L -O https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-mirrorlist.pkg.tar.zst && "
-                     "pacman -U --noconfirm chaotic-keyring.pkg.tar.zst chaotic-mirrorlist.pkg.tar.zst";
+    // This follows the official installation guide from aur.chaotic.cx.
+    // The script is a constant (nothing is interpolated into it). It runs as
+    // root, so it works in a fresh root-owned 0700 directory from mktemp:
+    // fixed names in the shared /tmp could be pre-created or symlinked by
+    // another local user, either redirecting root's download or swapping the
+    // package between download and `pacman -U`.
+    const QString script = "set -e; "
+                           "d=$(mktemp -d); "
+                           "trap 'rm -rf -- \"$d\"' EXIT; "
+                           "cd -- \"$d\"; "
+                           "curl -fL --proto '=https' "
+                           "-O https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-keyring.pkg.tar.zst "
+                           "-O https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-mirrorlist.pkg.tar.zst; "
+                           "pacman -U --noconfirm -- chaotic-keyring.pkg.tar.zst chaotic-mirrorlist.pkg.tar.zst";
 
     QProcess* process = new QProcess(this);
 

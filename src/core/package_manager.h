@@ -61,6 +61,8 @@ private:
     PackageManager();
 
     void detectHelper();
+    [[nodiscard]] bool isAurViaHelper(const QString& repository) const;
+    void rejectInvalidName(const QString& packageName);
     void executeCommand(const QString& command, const QStringList& args);
     void spawnKillHelper(const QStringList& pkillArgs);
 

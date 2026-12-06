@@ -1,5 +1,6 @@
 #include "package_manager.h"
 #include "../utils/logging.h"
+#include "package_commands.h"
 #include <QFile>
 #include <QStandardPaths>
 #include <stop_token>
@@ -73,36 +74,33 @@ void PackageManager::installPackage(const QString& packageName, const QString& r
 {
     std::lock_guard<std::mutex> lock(m_mutex);
 
+    if (!PackageCommands::isValidPackageName(packageName))
+    {
+        rejectInvalidName(packageName);
+        return;
+    }
+
     spdlog::info(
         "{}",
         (QString("Installing package: %1 from %2").arg(packageName, repository.isEmpty() ? "default" : repository))
             .toStdString());
     emit operationStarted(QString("Installing %1...").arg(packageName));
 
-    // Determine if this is an AUR package (not from official repos or chaotic-aur)
-    QString repoLower = repository.toLower();
-    bool isAUR = repoLower == "aur";
-    QString helper = getHelperName();
-
-    QString command;
-    if (isAUR && (m_helper == Helper::Yay))
-    {
-        // AUR packages - use pkexec to get userpassword before hand
-        // Paru has a problem here, so default to yay
-        command = QString("pkexec %1 -S %2 --noconfirm").arg(helper, packageName);
-    }
-    else
-    {
-        // Official repos and chaotic-aur need root access and use pacman
-        command = QString("pkexec pacman -S %1 --noconfirm").arg(packageName);
-    }
-
-    executeCommand("sh", QStringList() << "-c" << command);
+    // AUR packages go through yay (as the user); official repos and
+    // chaotic-aur go straight to pacman.
+    const auto command = PackageCommands::install(packageName, isAurViaHelper(repository));
+    executeCommand(command.program, command.arguments);
 }
 
 void PackageManager::uninstallPackage(const QString& packageName, const QString& repository)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (!PackageCommands::isValidPackageName(packageName))
+    {
+        rejectInvalidName(packageName);
+        return;
+    }
 
     spdlog::info(
         "{}",
@@ -111,14 +109,19 @@ void PackageManager::uninstallPackage(const QString& packageName, const QString&
     emit operationStarted(QString("Uninstalling %1...").arg(packageName));
 
     // Uninstall always needs root (even for AUR packages, they're in the system db once installed)
-    QString command = QString("pkexec pacman -Rdd %1 --noconfirm").arg(packageName);
-
-    executeCommand("sh", QStringList() << "-c" << command);
+    const auto command = PackageCommands::uninstall(packageName);
+    executeCommand(command.program, command.arguments);
 }
 
 void PackageManager::updatePackage(const QString& packageName, const QString& repository)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (!PackageCommands::isValidPackageName(packageName))
+    {
+        rejectInvalidName(packageName);
+        return;
+    }
 
     spdlog::info(
         "{}",
@@ -126,24 +129,9 @@ void PackageManager::updatePackage(const QString& packageName, const QString& re
             .toStdString());
     emit operationStarted(QString("Updating %1...").arg(packageName));
 
-    // Determine if this is an AUR package (not from official repos or chaotic-aur)
-    QString repoLower = repository.toLower();
-    bool isAUR = repoLower == "aur";
-    QString helper = getHelperName();
-
-    QString command;
-    if (isAUR && (m_helper == Helper::Yay))
-    {
-        // AUR packages - run helper as regular user (no pkexec)
-        command = QString("%1 -S %2 --noconfirm").arg(helper, packageName);
-    }
-    else
-    {
-        // Official repos and chaotic-aur need root access and use pacman
-        command = QString("pkexec pacman -S %1 --noconfirm").arg(packageName);
-    }
-
-    executeCommand("sh", QStringList() << "-c" << command);
+    // Updating one package is a reinstall of the newer version.
+    const auto command = PackageCommands::install(packageName, isAurViaHelper(repository));
+    executeCommand(command.program, command.arguments);
 }
 
 void PackageManager::updateAllPackages()
@@ -153,9 +141,19 @@ void PackageManager::updateAllPackages()
     spdlog::info("Updating all packages");
     emit operationStarted("Updating all packages...");
 
-    QString command = QString("pkexec %1 -Syu --noconfirm").arg(getHelperName());
+    const auto command = PackageCommands::upgradeAll(m_helper == Helper::Yay);
+    executeCommand(command.program, command.arguments);
+}
 
-    executeCommand("sh", QStringList() << "-c" << command);
+bool PackageManager::isAurViaHelper(const QString& repository) const
+{
+    return repository.toLower() == "aur" && m_helper == Helper::Yay;
+}
+
+void PackageManager::rejectInvalidName(const QString& packageName)
+{
+    spdlog::error("{}", QString("Refusing invalid package name: %1").arg(packageName).toStdString());
+    emit operationError(QString("Invalid package name: %1").arg(packageName));
 }
 
 void PackageManager::executeCommand(const QString& command, const QStringList& args)
