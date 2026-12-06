@@ -12,7 +12,9 @@ namespace
 // menus) and route its privileged pacman calls through polkit.
 QStringList yayCommonArgs()
 {
-    return { "--sudo", "pkexec", "--noconfirm", "--answerclean", "None", "--answerdiff", "None", "--answeredit", "None" };
+    return {
+        "--sudo", "pkexec", "--noconfirm", "--answerclean", "None", "--answerdiff", "None", "--answeredit", "None"
+    };
 }
 
 }  // namespace
