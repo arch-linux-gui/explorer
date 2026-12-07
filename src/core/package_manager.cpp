@@ -86,13 +86,12 @@ void PackageManager::installPackage(const QString& packageName, const QString& r
                  QString("Installing package: %1 from %2")
                      .arg(packageName, repository.isEmpty() ? "default" : repository)
                      .toStdString());
-    emit operationStarted(tr("Installing %1...").arg(packageName));
-
     if (isAurRepository(repository))
     {
-        startAurOperation(packageName);
+        startAurOperation(packageName, tr("Installing %1...").arg(packageName));
         return;
     }
+    emit operationStarted(tr("Installing %1...").arg(packageName));
     // Official repositories and chaotic-aur: pacman through the helper.
     startHelperOperation(m_helper->install({ packageName }), QStringLiteral("pacman -S --noconfirm -- ") + packageName);
 }
@@ -137,14 +136,13 @@ void PackageManager::updatePackage(const QString& packageName, const QString& re
                  QString("Updating package: %1 from %2")
                      .arg(packageName, repository.isEmpty() ? "default" : repository)
                      .toStdString());
-    emit operationStarted(tr("Updating %1...").arg(packageName));
-
     // Updating one package is a reinstall of the newer version.
     if (isAurRepository(repository))
     {
-        startAurOperation(packageName);
+        startAurOperation(packageName, tr("Updating %1...").arg(packageName));
         return;
     }
+    emit operationStarted(tr("Updating %1...").arg(packageName));
     startHelperOperation(m_helper->install({ packageName }), QStringLiteral("pacman -S --noconfirm -- ") + packageName);
 }
 
@@ -157,15 +155,15 @@ void PackageManager::updateAllPackages(UpgradeScope scope)
 
     const bool includeAur = scope == UpgradeScope::IncludingAur && m_aurBackend;
     spdlog::info("Updating all packages{}", includeAur ? " (including AUR)" : "");
-    emit operationStarted(includeAur ? tr("Updating all packages...") : tr("Upgrading the system..."));
-
     if (includeAur)
     {
         m_running = Running::Aur;
         m_cancelRequested = false;
+        emit operationStarted(tr("Updating all packages..."));
         m_aurBackend->upgradeAll();
         return;
     }
+    emit operationStarted(tr("Upgrading the system..."));
     startHelperOperation(m_helper->upgrade(), QStringLiteral("pacman -Syu --noconfirm"));
 }
 
@@ -181,10 +179,11 @@ void PackageManager::startHelperOperation(HelperClient::RequestId request, const
     emit operationOutput(tr(">> Executing: %1 (explorer-helper)\n").arg(description));
 }
 
-void PackageManager::startAurOperation(const QString& packageName)
+void PackageManager::startAurOperation(const QString& packageName, const QString& startedMessage)
 {
     m_running = Running::Aur;
     m_cancelRequested = false;
+    emit operationStarted(startedMessage);
     m_aurBackend->install(packageName);
 }
 

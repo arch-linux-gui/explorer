@@ -1245,8 +1245,14 @@ TEST_CASE("PackageManager sends AUR operations to its AUR backend", "[integratio
     REQUIRE(manager.aurBackend() == backend);
 
     ManagerEvents events;
+    QList<bool> aurRunningAtStart;
+    QObject::connect(&manager,
+                     &PackageManager::operationStarted,
+                     &events.context,
+                     [&manager, &aurRunningAtStart]() { aurRunningAtStart << manager.isAurOperationRunning(); });
     manager.installPackage("yay-bin", "AUR");
     REQUIRE(backend->calls == QStringList { "install yay-bin" });
+    REQUIRE(aurRunningAtStart == QList<bool> { true });
     REQUIRE(manager.isOperationRunning());
     manager.cancelRunningOperation();
     REQUIRE(backend->calls.last() == "cancel");

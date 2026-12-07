@@ -61,6 +61,8 @@ private:
     QPushButton* m_uninstallButton = nullptr;
     QPushButton* m_launchButton = nullptr;
     QPushButton* m_closeButton = nullptr;
+    // Shown while an AUR build runs.
+    QPushButton* m_cancelAurButton = nullptr;
 
     QLabel* m_statusBadge = nullptr;
 

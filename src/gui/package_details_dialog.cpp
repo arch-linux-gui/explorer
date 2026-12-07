@@ -371,6 +371,20 @@ void PackageDetailsDialog::setupUi()
     connect(m_launchButton, &QPushButton::clicked, this, &PackageDetailsDialog::launchApplication);
     buttonLayout->addWidget(m_launchButton);
 
+    m_cancelAurButton = new QPushButton(tr("Cancel Build"), this);
+    m_cancelAurButton->setMinimumWidth(100);
+    m_cancelAurButton->setMinimumHeight(35);
+    m_cancelAurButton->hide();
+    connect(m_cancelAurButton,
+            &QPushButton::clicked,
+            this,
+            [this]()
+            {
+                m_cancelAurButton->setEnabled(false);
+                PackageManager::instance().cancelRunningOperation();
+            });
+    buttonLayout->addWidget(m_cancelAurButton);
+
     m_closeButton->setMinimumWidth(100);
     m_closeButton->setMinimumHeight(35);
     connect(m_closeButton, &QPushButton::clicked, this, &QDialog::reject);
@@ -680,6 +694,8 @@ void PackageDetailsDialog::parseProgressOutput(const QString& output)
 void PackageDetailsDialog::onOperationStarted(const QString& message)
 {
     showProgress(message);
+    m_cancelAurButton->setEnabled(true);
+    m_cancelAurButton->setVisible(PackageManager::instance().isAurOperationRunning());
 }
 
 void PackageDetailsDialog::onOperationOutput(const QString& output)
@@ -713,6 +729,7 @@ void PackageDetailsDialog::onOperationCompleted(bool success, const QString& mes
     updateButtonStates();
 
     hideProgress();
+    m_cancelAurButton->hide();
 
     if (m_installAfterUpgrade)
     {
@@ -753,6 +770,7 @@ void PackageDetailsDialog::onOperationError(const QString& error)
     updateButtonStates();
 
     hideProgress();
+    m_cancelAurButton->hide();
 
     // Re-enable close button
     m_closeButton->setEnabled(true);

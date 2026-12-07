@@ -161,6 +161,19 @@ void UpdatesWidget::setupUi()
     connect(m_updateAllButton, &QPushButton::clicked, this, &UpdatesWidget::onUpdateAll);
     headerLayout->addWidget(m_updateAllButton);
 
+    m_cancelButton = new QPushButton(tr("Cancel"), this);
+    m_cancelButton->setMinimumHeight(35);
+    m_cancelButton->hide();
+    connect(m_cancelButton,
+            &QPushButton::clicked,
+            this,
+            [this]()
+            {
+                m_cancelButton->setEnabled(false);
+                PackageManager::instance().cancelRunningOperation();
+            });
+    headerLayout->addWidget(m_cancelButton);
+
     mainLayout->addLayout(headerLayout);
 
     // Search bar
@@ -517,6 +530,8 @@ void UpdatesWidget::onOperationStarted(const QString& message)
     showProgress(message);
     m_updateAllButton->setEnabled(false);
     m_checkButton->setEnabled(false);
+    m_cancelButton->setEnabled(true);
+    m_cancelButton->setVisible(PackageManager::instance().isAurOperationRunning());
 
     // Disable all individual update buttons
     for (int i = 0; i < m_contentLayout->count() - 1; ++i)
@@ -542,7 +557,14 @@ void UpdatesWidget::onOperationOutput(const QString& output)
 
     // Try to parse progress information from output
     // This is a simple implementation - could be enhanced
-    if (output.contains("downloading", Qt::CaseInsensitive))
+    const QString trimmed = output.trimmed();
+    if (trimmed.startsWith(QLatin1String(">> ")) && !trimmed.startsWith(QLatin1String(">> Executing:")))
+    {
+        // An AUR pipeline stage ("Building foo ... (1 of 2)").
+        m_progressLabel->setText(trimmed.mid(3));
+        m_progressBar->setRange(0, 0);
+    }
+    else if (output.contains("downloading", Qt::CaseInsensitive))
     {
         m_progressLabel->setText("Downloading packages...");
         m_progressBar->setRange(0, 0);  // Indeterminate
@@ -556,14 +578,18 @@ void UpdatesWidget::onOperationOutput(const QString& output)
 
 void UpdatesWidget::onOperationCompleted(bool success, const QString& message)
 {
-    Q_UNUSED(success);
-    Q_UNUSED(message);
-
     // Refresh ALPM state so subsequent queries reflect the changes
     AlpmWrapper::instance().release();
     AlpmWrapper::instance().initialize();
 
     hideProgress();
+    m_cancelButton->hide();
+    // The result, e.g. why an AUR build stopped; shown in the log.
+    m_logViewer->append(message);
+    if (!success && !m_logVisible)
+    {
+        toggleLogViewer();
+    }
 
     m_updateAllButton->setEnabled(!m_updates.isEmpty());
     m_checkButton->setEnabled(true);
@@ -590,6 +616,7 @@ void UpdatesWidget::onOperationError(const QString& error)
     AlpmWrapper::instance().initialize();
 
     hideProgress();
+    m_cancelButton->hide();
 
     m_updateAllButton->setEnabled(!m_updates.isEmpty());
     m_checkButton->setEnabled(true);

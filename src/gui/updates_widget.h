@@ -71,6 +71,8 @@ private:
     QLabel* m_countLabel = nullptr;
     QPushButton* m_updateAllButton = nullptr;
     QPushButton* m_checkButton = nullptr;
+    // Shown while an AUR-inclusive upgrade runs.
+    QPushButton* m_cancelButton = nullptr;
 
     // Progress bar and log viewer (Qt parent-child managed)
     QWidget* m_progressWidget = nullptr;

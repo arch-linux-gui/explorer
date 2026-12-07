@@ -60,6 +60,10 @@ public:
     void updateAllPackages(UpgradeScope scope = UpgradeScope::IncludingAur);
     void cancelRunningOperation();
     [[nodiscard]] bool isOperationRunning() const;
+    // True while the running operation is the AUR backend's (a build can
+    // take long; the GUI offers Cancel for it). Already true when
+    // operationStarted() is emitted.
+    [[nodiscard]] bool isAurOperationRunning() const { return m_running == Running::Aur; }
 
     // The backend for AUR installs and upgrades, or nullptr if there is none.
     [[nodiscard]] AurBackend* aurBackend() const { return m_aurBackend; }
@@ -90,7 +94,8 @@ private:
     // invalid or another operation is running.
     [[nodiscard]] bool checkCanStart(const QString& packageName);
     void startHelperOperation(HelperClient::RequestId request, const QString& description);
-    void startAurOperation(const QString& packageName);
+    // Emits operationStarted(startedMessage) once the operation counts as running.
+    void startAurOperation(const QString& packageName, const QString& startedMessage);
     void finishOperation();
 
     void onHelperOperationStarted(HelperClient::RequestId request, const QString& operationId);
