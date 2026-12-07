@@ -33,3 +33,25 @@ target_compile_options(explorer_tests PRIVATE
 
 include(Catch)
 catch_discover_tests(explorer_tests)
+
+# explorer-helper's D-Bus-free logic (src/daemon/helper_core).
+add_executable(explorer_helper_tests
+    test_helper_commands.cpp
+    test_helper_config.cpp
+    test_output_buffer.cpp
+    test_proc_scan.cpp
+    test_staging.cpp
+)
+
+target_link_libraries(explorer_helper_tests PRIVATE
+    helper_core
+    Catch2::Catch2WithMain
+)
+
+target_compile_options(explorer_helper_tests PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+)
+
+catch_discover_tests(explorer_helper_tests)

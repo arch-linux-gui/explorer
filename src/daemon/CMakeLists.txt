@@ -6,6 +6,32 @@ include(GNUInstallDirs)
 set(EXPLORER_HELPER_INSTALL_DIR "${CMAKE_INSTALL_LIBEXECDIR}/explorer")
 set(EXPLORER_HELPER_PATH "${CMAKE_INSTALL_FULL_LIBEXECDIR}/explorer/explorer-helper")
 
+# Logic that needs neither D-Bus nor root, shared with the unit tests.
+add_library(helper_core STATIC
+    helper_commands.cpp
+    helper_commands.h
+    helper_config.cpp
+    helper_config.h
+    output_buffer.cpp
+    output_buffer.h
+    proc_scan.cpp
+    proc_scan.h
+    staging.cpp
+    staging.h
+)
+
+target_include_directories(helper_core PUBLIC ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(helper_core PUBLIC
+    core
+    Qt6::Core
+)
+
+target_compile_options(helper_core PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+)
+
 add_executable(explorer-helper
     main.cpp
     helper_service.cpp
@@ -13,7 +39,7 @@ add_executable(explorer-helper
 )
 
 target_link_libraries(explorer-helper PRIVATE
-    core
+    helper_core
     Qt6::Core
     Qt6::DBus
 )
