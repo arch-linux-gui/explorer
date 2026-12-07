@@ -4,6 +4,8 @@
 add_library(core STATIC
     alpm_config.cpp
     alpm_config.h
+    aur_dependency_plan.cpp
+    aur_dependency_plan.h
     alpm_wrapper.cpp
     alpm_wrapper.h
     aur_helper.cpp
