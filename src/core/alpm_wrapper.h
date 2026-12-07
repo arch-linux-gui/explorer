@@ -3,6 +3,7 @@
 
 #include "../utils/types.h"
 #include "alpm_config.h"
+#include "transaction_preview.h"
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -66,11 +67,21 @@ public:
     // Installed packages that are in no sync DB (`pacman -Qm`): name, version.
     QVector<PackageInfo> getForeignPackages();
 
+    // Dry runs of what explorer-helper's Install(targets) and
+    // Remove(targets, force) would do (pacman -S --noconfirm, -Rs or -Rdd):
+    // alpm_trans_init with NOLOCK, add/remove the targets, alpm_trans_prepare,
+    // read the result, alpm_trans_release. Never commits, needs no root and
+    // takes no db.lck; questions get pacman's --noconfirm answers. Blocks
+    // while it resolves dependencies: call it off the GUI thread.
+    TransactionPreview previewInstall(const QStringList& targets);
+    TransactionPreview previewRemove(const QStringList& targets, bool force);
+
 private:
     AlpmWrapper();
 
     bool initializeLocked();
     void releaseLocked();
+    TransactionPreview previewLocked(const QStringList& targets, bool remove, bool force);
 
     alpm_handle_t* m_handle = nullptr;
     AlpmConfig m_config;

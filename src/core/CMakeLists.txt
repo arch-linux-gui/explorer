@@ -12,6 +12,7 @@ add_library(core STATIC
     aur_build_job.h
     alpm_wrapper.cpp
     alpm_wrapper.h
+    alpm_wrapper_preview.cpp
     atomic_file.cpp
     atomic_file.h
     combined_request.h
