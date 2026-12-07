@@ -73,6 +73,12 @@ private:
     std::jthread m_killHelperThread;
     // Last lines of merged stdout/stderr, shown when an operation fails.
     OutputTail m_outputTail;
+    // Set by cancelRunningOperation(); selects the "cancelled" message when
+    // the process finishes. operationCompleted is emitted only from
+    // onProcessFinished().
+    bool m_cancelRequested = false;
+    // pkexec's own exit codes (126/127) mean authorization failed.
+    bool m_runningUnderPkexec = false;
 
 private slots:
     void onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus);

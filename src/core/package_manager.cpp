@@ -1,5 +1,6 @@
 #include "package_manager.h"
 #include "../utils/logging.h"
+#include "operation_outcome.h"
 #include "package_commands.h"
 #include <QFile>
 #include <QStandardPaths>
@@ -19,7 +20,9 @@ PackageManager::PackageManager()
     detectHelper();
 
     connect(m_process.get(), &QProcess::finished, this, &PackageManager::onProcessFinished);
-    connect(m_process.get(), &QProcess::errorOccurred, this, &PackageManager::onProcessError);
+    // Queued: FailedToStart can be emitted from inside start(), while the
+    // caller still holds m_mutex, and the GUI reacts with a modal dialog.
+    connect(m_process.get(), &QProcess::errorOccurred, this, &PackageManager::onProcessError, Qt::QueuedConnection);
     connect(m_process.get(), &QProcess::readyReadStandardOutput, this, &PackageManager::onProcessOutput);
     connect(m_process.get(), &QProcess::readyReadStandardError, this, &PackageManager::onProcessOutput);
 }
@@ -168,6 +171,8 @@ void PackageManager::executeCommand(const QString& command, const QStringList& a
     // Merge stdout and stderr so we capture all output
     m_process->setProcessChannelMode(QProcess::MergedChannels);
     m_outputTail.clear();
+    m_cancelRequested = false;
+    m_runningUnderPkexec = (command == QLatin1String("pkexec"));
 
     spdlog::debug("{}", (QString("Executing: %1 %2").arg(command, args.join(" "))).toStdString());
 
@@ -175,43 +180,52 @@ void PackageManager::executeCommand(const QString& command, const QStringList& a
     QString fullCommand = command + " " + args.join(" ");
     emit operationOutput(QString(">> Executing: %1\n").arg(fullCommand));
 
+    // A program that cannot be started (e.g. yay or pkexec not installed)
+    // is reported through errorOccurred(FailedToStart) -> onProcessError().
     m_process->start(command, args);
-
-    // Check if process started successfully
-    if (!m_process->waitForStarted(3000))
-    {
-        QString error = QString("Failed to start process: %1").arg(m_process->errorString());
-        spdlog::error("{}", (error).toStdString());
-        emit operationError(error);
-    }
 }
 
 void PackageManager::onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus)
 {
     // Channels are merged, so anything still buffered is in stdout.
     onProcessOutput();
-    const QString error = m_outputTail.text();
 
-    if (exitStatus == QProcess::NormalExit && exitCode == 0)
+    const OperationExit exit { .ranUnderPkexec = m_runningUnderPkexec,
+                               .normalExit = exitStatus == QProcess::NormalExit,
+                               .exitCode = exitCode,
+                               .cancelRequested = m_cancelRequested };
+    const OperationOutcome outcome = classifyOperationExit(exit);
+    const QString message = operationOutcomeMessage(outcome, exit, m_outputTail.text());
+    m_cancelRequested = false;
+
+    if (outcome == OperationOutcome::Succeeded)
     {
         spdlog::info("Operation completed successfully");
-        emit operationCompleted(true, "Operation completed successfully");
     }
     else
     {
-        spdlog::error("{}", (QString("Operation failed with exit code %1").arg(exitCode)).toStdString());
-        spdlog::error("{}", (QString("Error output: %1").arg(error)).toStdString());
-        emit operationCompleted(false,
-                                error.isEmpty() ? QString("Operation failed with exit code %1").arg(exitCode)
-                                                : QString("Operation failed:\n%1").arg(error));
+        spdlog::error("{}",
+                      QString("Operation failed (exit status %1, exit code %2): %3")
+                          .arg(exitStatus == QProcess::NormalExit ? "normal" : "crash")
+                          .arg(exitCode)
+                          .arg(m_outputTail.text())
+                          .toStdString());
     }
+    emit operationCompleted(outcome == OperationOutcome::Succeeded, message);
 }
 
-void PackageManager::onProcessError(QProcess::ProcessError /*error*/)
+void PackageManager::onProcessError(QProcess::ProcessError error)
 {
-    QString errorString = m_process->errorString();
+    const QString errorString = m_process->errorString();
     spdlog::error("{}", (QString("Process error: %1").arg(errorString)).toStdString());
-    emit operationError(errorString);
+
+    // Crashes also emit finished(), which reports them; only a process that
+    // never started needs reporting here (finished() is not emitted then).
+    if (error == QProcess::FailedToStart)
+    {
+        m_cancelRequested = false;
+        emit operationError(tr("Could not start %1: %2. Is it installed?").arg(m_process->program(), errorString));
+    }
 }
 
 void PackageManager::onProcessOutput()
@@ -256,6 +270,7 @@ void PackageManager::cancelRunningOperation()
     }
 
     spdlog::warn("Killing running operation...");
+    m_cancelRequested = true;
     emit operationOutput("\n>>> Operation cancelled by user <<<\n");
 
     // When using pkexec, we need to kill the actual pacman/yay/paru process,
@@ -281,8 +296,8 @@ void PackageManager::cancelRunningOperation()
         m_process->waitForFinished(1000);
     }
 
-    emit operationCompleted(false, "Operation cancelled by user");
-    spdlog::info("Operation cancelled successfully");
+    // operationCompleted is emitted once, from onProcessFinished().
+    spdlog::info("Cancellation requested");
 }
 
 bool PackageManager::isOperationRunning() const
