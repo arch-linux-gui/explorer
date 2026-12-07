@@ -1,0 +1,803 @@
+// End-to-end test of explorer-helper on a private session bus.
+//
+// Run by CTest under dbus-run-session. This process plays three roles on
+// that bus: a stub polkit authority (allow/deny/hold configurable; it checks
+// the exact CheckAuthorization signature), the client that calls the helper,
+// and a second client that must not see the first one's signals. The helper
+// runs with --session-bus and a fake pacman script that logs its argv, so
+// nothing here touches the host's pacman, /etc or the system bus.
+#include "../src/core/helper_dbus.h"
+#include "../src/core/pacman_conf.h"
+
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDBusArgument>
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#include <QDBusMessage>
+#include <QDBusMetaType>
+#include <QDBusPendingCall>
+#include <QDBusUnixFileDescriptor>
+#include <QDBusVirtualObject>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QFile>
+#include <QFileInfo>
+#include <QProcess>
+#include <QTemporaryDir>
+#include <QTimer>
+
+#include <catch2/catch_session.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <fcntl.h>
+#include <functional>
+#include <memory>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace
+{
+
+constexpr int waitTimeoutMs = 15000;
+
+const QString stockPacmanConf = R"([options]
+HoldPkg     = pacman glibc
+Architecture = auto
+
+[core]
+Include = /etc/pacman.d/mirrorlist
+
+[extra]
+Include = /etc/pacman.d/mirrorlist
+
+#[multilib]
+#Include = /etc/pacman.d/mirrorlist
+)";
+
+// Logs each invocation's argv (one argument per line, between CALL and END)
+// to $dir/calls, prints two lines, and behaves according to files in $dir:
+// "hold" keeps it running until SIGINT or until the file is removed,
+// "exitcode" sets the exit status. For -U it also records the staged files'
+// checksums and their directory's mode.
+const char fakePacmanTemplate[] = R"SH(#!/bin/bash
+dir='@DIR@'
+touch "$dir/running"
+trap 'rm -f "$dir/running"' EXIT
+{
+    echo CALL
+    printf '%s\n' "$@"
+    echo END
+} >> "$dir/calls"
+if [ "$1" = "-U" ]; then
+    seen=0
+    for arg in "$@"; do
+        if [ "$seen" = 1 ]; then
+            echo "staged $(sha256sum < "$arg" | cut -d' ' -f1) $(stat -c %a "$(dirname "$arg")")" >> "$dir/staged"
+        fi
+        [ "$arg" = "--" ] && seen=1
+    done
+fi
+trap 'echo interrupted; echo SIGINT >> "$dir/signals"; exit 130' INT
+echo "fake pacman: line 1"
+echo "fake pacman: line 2"
+for _ in $(seq 1 400); do
+    [ -e "$dir/hold" ] || break
+    sleep 0.05
+done
+if [ -e "$dir/exitcode" ]; then
+    exit "$(cat "$dir/exitcode")"
+fi
+exit 0
+)SH";
+
+// Spins the event loop until `done` or the timeout.
+bool waitUntil(const std::function<bool()>& done, int timeoutMs = waitTimeoutMs)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (!done())
+    {
+        if (timer.elapsed() > timeoutMs)
+        {
+            return false;
+        }
+        QEventLoop loop;
+        QTimer::singleShot(10, &loop, &QEventLoop::quit);
+        loop.exec();
+    }
+    return true;
+}
+
+void writeFile(const QString& path, const QByteArray& data)
+{
+    QFile file(path);
+    REQUIRE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    REQUIRE(file.write(data) == data.size());
+}
+
+QByteArray readFile(const QString& path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+// ---------------------------------------------------------------------------
+// Stub polkit authority
+// ---------------------------------------------------------------------------
+
+struct AuthorizationRequest
+{
+    QString signature;
+    QString subjectKind;
+    QString subjectName;
+    QString actionId;
+    uint flags = 0;
+};
+
+class PolkitStub : public QDBusVirtualObject
+{
+public:
+    enum class Mode
+    {
+        Allow,
+        Deny,
+        Hold,  // keep the request until release()
+    };
+
+    Mode mode = Mode::Allow;
+    QList<AuthorizationRequest> requests;
+
+    QString introspect(const QString&) const override
+    {
+        return "<interface name=\"org.freedesktop.PolicyKit1.Authority\">"
+               "<method name=\"CheckAuthorization\">"
+               "<arg type=\"(sa{sv})\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/>"
+               "<arg type=\"a{ss}\" direction=\"in\"/><arg type=\"u\" direction=\"in\"/>"
+               "<arg type=\"s\" direction=\"in\"/><arg type=\"(bba{ss})\" direction=\"out\"/>"
+               "</method></interface>";
+    }
+
+    bool handleMessage(const QDBusMessage& message, const QDBusConnection& connection) override
+    {
+        if (message.interface() != "org.freedesktop.PolicyKit1.Authority" || message.member() != "CheckAuthorization")
+        {
+            return false;
+        }
+
+        AuthorizationRequest request;
+        request.signature = message.signature();
+        if (request.signature != "(sa{sv})sa{ss}us")
+        {
+            requests << request;
+            connection.send(message.createErrorReply("org.freedesktop.DBus.Error.InvalidArgs",
+                                                     "wrong signature " + request.signature));
+            return true;
+        }
+        const QList<QVariant> args = message.arguments();
+        const QDBusArgument subject = args[0].value<QDBusArgument>();
+        QVariantMap details;
+        subject.beginStructure();
+        subject >> request.subjectKind >> details;
+        subject.endStructure();
+        request.subjectName = details.value("name").toString();
+        request.actionId = args[1].toString();
+        request.flags = args[3].toUInt();
+        requests << request;
+
+        if (mode == Mode::Hold)
+        {
+            m_held << message;
+            return true;
+        }
+        answer(message, connection, mode == Mode::Allow);
+        return true;
+    }
+
+    void release(const QDBusConnection& connection, bool allow)
+    {
+        for (const QDBusMessage& message : std::as_const(m_held))
+        {
+            answer(message, connection, allow);
+        }
+        m_held.clear();
+    }
+
+    qsizetype heldCount() const { return m_held.size(); }
+
+private:
+    static void answer(const QDBusMessage& message, const QDBusConnection& connection, bool allow)
+    {
+        QDBusArgument result;
+        result.beginStructure();
+        result << allow << false << QMap<QString, QString>();
+        result.endStructure();
+        QDBusMessage reply = message.createReply();
+        reply << QVariant::fromValue(result);
+        connection.send(reply);
+    }
+
+    QList<QDBusMessage> m_held;
+};
+
+// ---------------------------------------------------------------------------
+// Client side
+// ---------------------------------------------------------------------------
+
+struct OutputSignal
+{
+    QString operationId;
+    QString line;
+};
+
+struct FinishedSignal
+{
+    QString operationId;
+    bool success = false;
+    QString message;
+};
+
+class SignalRecorder : public QObject
+{
+    Q_OBJECT
+
+public:
+    QList<OutputSignal> outputs;
+    QList<FinishedSignal> finished;
+
+public slots:
+    void onOutput(const QString& operationId, const QString& line) { outputs << OutputSignal { operationId, line }; }
+    void onFinished(const QString& operationId, bool success, const QString& message)
+    {
+        finished << FinishedSignal { operationId, success, message };
+    }
+};
+
+class Client
+{
+public:
+    explicit Client(const QString& name)
+        : m_name(name)
+        , m_connection(QDBusConnection::connectToBus(QDBusConnection::SessionBus, name))
+    {
+        REQUIRE(m_connection.isConnected());
+        const QString service = HelperDBus::serviceName;
+        const QString path = HelperDBus::objectPath;
+        const QString iface = HelperDBus::interfaceName;
+        REQUIRE(
+            m_connection.connect(service, path, iface, "OperationOutput", &recorder, SLOT(onOutput(QString, QString))));
+        REQUIRE(m_connection.connect(
+            service, path, iface, "OperationFinished", &recorder, SLOT(onFinished(QString, bool, QString))));
+    }
+
+    Client(const Client&) = delete;
+    Client& operator=(const Client&) = delete;
+
+    ~Client() { QDBusConnection::disconnectFromBus(m_name); }
+
+    QDBusConnection& connection() { return m_connection; }
+    QString uniqueName() const { return m_connection.baseService(); }
+
+    // Starts a call; the reply arrives while the caller spins the event loop.
+    QDBusPendingCall callAsync(const QString& method, const QVariantList& args = { })
+    {
+        QDBusMessage message = QDBusMessage::createMethodCall(
+            HelperDBus::serviceName, HelperDBus::objectPath, HelperDBus::interfaceName, method);
+        message.setArguments(args);
+        return m_connection.asyncCall(message, waitTimeoutMs);
+    }
+
+    QDBusMessage call(const QString& method, const QVariantList& args = { })
+    {
+        QDBusPendingCall pending = callAsync(method, args);
+        REQUIRE(waitUntil([&pending]() { return pending.isFinished(); }));
+        return pending.reply();
+    }
+
+    // Calls a method that starts an operation and returns its id.
+    QString start(const QString& method, const QVariantList& args = { })
+    {
+        const QDBusMessage reply = call(method, args);
+        INFO(reply.errorName().toStdString() << ": " << reply.errorMessage().toStdString());
+        REQUIRE(reply.type() == QDBusMessage::ReplyMessage);
+        REQUIRE(reply.arguments().size() == 1);
+        const QString id = reply.arguments().first().toString();
+        REQUIRE_FALSE(id.isEmpty());
+        return id;
+    }
+
+    FinishedSignal waitFinished(const QString& operationId)
+    {
+        const auto find = [this, &operationId]() -> const FinishedSignal*
+        {
+            for (const FinishedSignal& signal : recorder.finished)
+            {
+                if (signal.operationId == operationId)
+                {
+                    return &signal;
+                }
+            }
+            return nullptr;
+        };
+        REQUIRE(waitUntil([&find]() { return find() != nullptr; }));
+        return *find();
+    }
+
+    QStringList outputLines(const QString& operationId) const
+    {
+        QStringList lines;
+        for (const OutputSignal& signal : recorder.outputs)
+        {
+            if (signal.operationId == operationId)
+            {
+                lines << signal.line;
+            }
+        }
+        return lines;
+    }
+
+    SignalRecorder recorder;
+
+private:
+    QString m_name;
+    QDBusConnection m_connection;
+};
+
+QString errorName(const QDBusMessage& reply)
+{
+    return reply.type() == QDBusMessage::ErrorMessage ? reply.errorName() : QString("<no error>");
+}
+
+// ---------------------------------------------------------------------------
+// Fixture: stub polkit + helper + two clients
+// ---------------------------------------------------------------------------
+
+class HelperFixture
+{
+public:
+    HelperFixture()
+    {
+        REQUIRE(m_dir.isValid());
+        REQUIRE(QDir().mkpath(path("db")));
+        REQUIRE(QDir().mkpath(path("proc")));
+        writeFile(path("pacman.conf"), stockPacmanConf.toUtf8());
+        REQUIRE(::chmod(QFile::encodeName(path("pacman.conf")).constData(), 0600) == 0);
+
+        QByteArray script = fakePacmanTemplate;
+        script.replace("@DIR@", QFile::encodeName(m_dir.path()));
+        writeFile(path("fake-pacman"), script);
+        REQUIRE(QFile::setPermissions(path("fake-pacman"), QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+
+        static int counter = 0;
+        m_polkitName = QString("polkit-stub-%1").arg(++counter);
+        m_polkitConnection = QDBusConnection::connectToBus(QDBusConnection::SessionBus, m_polkitName);
+        REQUIRE(m_polkitConnection.isConnected());
+        REQUIRE(m_polkitConnection.registerVirtualObject("/org/freedesktop/PolicyKit1/Authority", &polkit));
+        REQUIRE(m_polkitConnection.registerService("org.freedesktop.PolicyKit1"));
+
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert("EXPLORER_HELPER_PACMAN", path("fake-pacman"));
+        env.insert("EXPLORER_HELPER_PACMAN_CONF", path("pacman.conf"));
+        env.insert("EXPLORER_HELPER_DBPATH", path("db"));
+        env.insert("EXPLORER_HELPER_STAGING_DIR", path("staging"));
+        env.insert("EXPLORER_HELPER_PROC_ROOT", path("proc"));
+        m_helper.setProcessEnvironment(env);
+        m_helper.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+        m_helper.start(EXPLORER_HELPER_BINARY, { "--session-bus" });
+        REQUIRE(m_helper.waitForStarted());
+        REQUIRE(waitUntil(
+            [this]()
+            {
+                return m_polkitConnection.interface()->isServiceRegistered(HelperDBus::serviceName).value()
+                    || m_helper.state() == QProcess::NotRunning;
+            }));
+        REQUIRE(m_helper.state() == QProcess::Running);
+
+        client = std::make_unique<Client>(QString("client-a-%1").arg(counter));
+        other = std::make_unique<Client>(QString("client-b-%1").arg(counter));
+    }
+
+    HelperFixture(const HelperFixture&) = delete;
+    HelperFixture& operator=(const HelperFixture&) = delete;
+
+    ~HelperFixture()
+    {
+        QFile::remove(path("hold"));  // lets a held fake pacman exit
+        polkit.release(m_polkitConnection, false);
+        client.reset();
+        other.reset();
+        if (m_helper.state() != QProcess::NotRunning)
+        {
+            m_helper.terminate();
+            if (!m_helper.waitForFinished(5000))
+            {
+                m_helper.kill();
+                m_helper.waitForFinished(5000);
+            }
+        }
+        m_polkitConnection.unregisterService("org.freedesktop.PolicyKit1");
+        m_polkitConnection.unregisterObject("/org/freedesktop/PolicyKit1/Authority");
+        QDBusConnection::disconnectFromBus(m_polkitName);
+        // Wait for a fake pacman still sleeping (it exits once "hold" is gone).
+        waitUntil([this]() { return !QFile::exists(path("running")); }, 5000);
+    }
+
+    QString path(const QString& name) const { return m_dir.filePath(name); }
+
+    // Each fake pacman invocation's argv.
+    QList<QStringList> pacmanCalls() const
+    {
+        QList<QStringList> calls;
+        const QStringList lines = QString::fromUtf8(readFile(path("calls"))).split('\n');
+        QStringList current;
+        bool inCall = false;
+        for (const QString& line : lines)
+        {
+            if (line == "CALL")
+            {
+                current.clear();
+                inCall = true;
+            }
+            else if (line == "END" && inCall)
+            {
+                calls << current;
+                inCall = false;
+            }
+            else if (inCall)
+            {
+                current << line;
+            }
+        }
+        return calls;
+    }
+
+    QDBusConnection& polkitConnection() { return m_polkitConnection; }
+    QProcess& helper() { return m_helper; }
+
+    PolkitStub polkit;
+    std::unique_ptr<Client> client;
+    std::unique_ptr<Client> other;
+
+private:
+    QTemporaryDir m_dir;
+    QString m_polkitName;
+    QDBusConnection m_polkitConnection { QString() };
+    QProcess m_helper;
+};
+
+QVariant names(const QStringList& list)
+{
+    return QVariant(list);
+}
+
+// Builds a real package as the current user (makepkg without -s, nothing is
+// installed), or a minimal one with bsdtar if makepkg is unavailable.
+QString buildPackage(const QString& dir)
+{
+    REQUIRE(QDir().mkpath(dir + "/out"));
+    writeFile(dir + "/PKGBUILD",
+              "pkgname=explorer-itest-pkg\npkgver=1.0\npkgrel=1\npkgdesc='explorer-helper test package'\n"
+              "arch=(any)\nlicense=(MIT)\n"
+              "package() {\n    install -Dm644 /dev/null \"$pkgdir/usr/share/explorer-itest-pkg/empty\"\n}\n");
+    QProcess makepkg;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("PKGDEST", dir + "/out");
+    env.insert("BUILDDIR", dir + "/build");
+    env.insert("SRCDEST", dir + "/src");
+    env.insert("LOGDEST", dir + "/log");
+    makepkg.setProcessEnvironment(env);
+    makepkg.setWorkingDirectory(dir);
+    makepkg.setProcessChannelMode(QProcess::MergedChannels);
+    makepkg.start("makepkg", { "--nodeps", "--noconfirm", "--noprogressbar" });
+    if (makepkg.waitForStarted() && makepkg.waitForFinished(60000) && makepkg.exitStatus() == QProcess::NormalExit
+        && makepkg.exitCode() == 0)
+    {
+        const QStringList built = QDir(dir + "/out").entryList({ "explorer-itest-pkg-1.0-1-any.pkg.tar*" });
+        if (!built.isEmpty())
+        {
+            return dir + "/out/" + built.first();
+        }
+    }
+    WARN("makepkg failed, using a bsdtar-made package: " << makepkg.readAll().toStdString());
+
+    const QString root = dir + "/root";
+    REQUIRE(QDir().mkpath(root + "/usr/share/explorer-itest-pkg"));
+    writeFile(root + "/usr/share/explorer-itest-pkg/empty", "");
+    writeFile(root + "/.PKGINFO",
+              "pkgname = explorer-itest-pkg\npkgbase = explorer-itest-pkg\npkgver = 1.0-1\npkgdesc = test\n"
+              "arch = any\nbuilddate = 1\npackager = Unknown\nsize = 0\n");
+    QProcess tar;
+    tar.setWorkingDirectory(root);
+    tar.start("bsdtar", { "-cf", dir + "/out/explorer-itest-pkg-1.0-1-any.pkg.tar", ".PKGINFO", "usr" });
+    REQUIRE(tar.waitForFinished());
+    REQUIRE(tar.exitCode() == 0);
+    return dir + "/out/explorer-itest-pkg-1.0-1-any.pkg.tar";
+}
+
+QVariant fdList(const QList<int>& fds)
+{
+    QList<QDBusUnixFileDescriptor> list;
+    for (const int fd : fds)
+    {
+        list << QDBusUnixFileDescriptor(fd);  // dups the fd
+    }
+    return QVariant::fromValue(list);
+}
+
+QString sha256(const QString& path)
+{
+    return QString::fromLatin1(QCryptographicHash::hash(readFile(path), QCryptographicHash::Sha256).toHex());
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+TEST_CASE("Authorized Install runs pacman -S -- name and signals only its caller", "[integration]")
+{
+    HelperFixture f;
+    const QString id = f.client->start("Install", { names({ "vim" }), false });
+
+    const FinishedSignal finished = f.client->waitFinished(id);
+    REQUIRE(finished.success);
+    REQUIRE(finished.message.isEmpty());
+    REQUIRE(f.client->outputLines(id) == QStringList { "fake pacman: line 1", "fake pacman: line 2" });
+    REQUIRE(f.pacmanCalls() == QList<QStringList> { { "-S", "--noconfirm", "--", "vim" } });
+
+    REQUIRE(f.polkit.requests.size() == 1);
+    const AuthorizationRequest& auth = f.polkit.requests.first();
+    REQUIRE(auth.signature == "(sa{sv})sa{ss}us");
+    REQUIRE(auth.subjectKind == "system-bus-name");
+    REQUIRE(auth.subjectName == f.client->uniqueName());
+    REQUIRE(auth.actionId == HelperDBus::actionManagePackages);
+    REQUIRE(auth.flags == 1);
+
+    // Give stray broadcasts time to arrive, then check the other client got none.
+    waitUntil([]() { return false; }, 300);
+    REQUIRE(f.other->recorder.outputs.isEmpty());
+    REQUIRE(f.other->recorder.finished.isEmpty());
+
+    const QString deps = f.client->start("Install", { names({ "a", "b" }), true });
+    REQUIRE(f.client->waitFinished(deps).success);
+    REQUIRE(f.pacmanCalls().last() == QStringList { "-S", "--noconfirm", "--asdeps", "--", "a", "b" });
+}
+
+TEST_CASE("Unauthorized calls get NotAuthorized and run nothing", "[integration]")
+{
+    HelperFixture f;
+    f.polkit.mode = PolkitStub::Mode::Deny;
+
+    REQUIRE(errorName(f.client->call("Install", { names({ "vim" }), false })) == HelperDBus::errorNotAuthorized);
+    REQUIRE(errorName(f.client->call("Upgrade")) == HelperDBus::errorNotAuthorized);
+    REQUIRE(errorName(f.client->call("SetRepositoryEnabled", { "multilib", true })) == HelperDBus::errorNotAuthorized);
+    REQUIRE(f.polkit.requests.last().actionId == HelperDBus::actionConfigureRepositories);
+    REQUIRE(f.pacmanCalls().isEmpty());
+    REQUIRE(readFile(f.path("pacman.conf")) == stockPacmanConf.toUtf8());
+}
+
+TEST_CASE("Invalid arguments are rejected before polkit is asked", "[integration]")
+{
+    HelperFixture f;
+    REQUIRE(errorName(f.client->call("Install", { names({ "--config=x" }), false }))
+            == HelperDBus::errorInvalidArgument);
+    REQUIRE(errorName(f.client->call("Install", { names({ }), false })) == HelperDBus::errorInvalidArgument);
+    REQUIRE(errorName(f.client->call("Remove", { names({ "ok", "-Rdd" }), false }))
+            == HelperDBus::errorInvalidArgument);
+    REQUIRE(errorName(f.client->call("SetRepositoryEnabled", { "core", false })) == HelperDBus::errorInvalidArgument);
+    REQUIRE(errorName(f.client->call("Cancel", { "no-such-id" })) == HelperDBus::errorInvalidArgument);
+
+    int pipeFds[2];
+    REQUIRE(::pipe(pipeFds) == 0);
+    const QDBusMessage pipeReply = f.client->call("InstallBuilt", { fdList({ pipeFds[0] }), false });
+    ::close(pipeFds[0]);
+    ::close(pipeFds[1]);
+    REQUIRE(errorName(pipeReply) == HelperDBus::errorInvalidArgument);
+
+    REQUIRE(f.polkit.requests.isEmpty());
+    REQUIRE(f.pacmanCalls().isEmpty());
+}
+
+TEST_CASE("Remove uses -Rs by default and -Rdd only when forced", "[integration]")
+{
+    HelperFixture f;
+    REQUIRE(f.client->waitFinished(f.client->start("Remove", { names({ "vlc" }), false })).success);
+    REQUIRE(f.client->waitFinished(f.client->start("Remove", { names({ "vlc" }), true })).success);
+    REQUIRE(f.client->waitFinished(f.client->start("Upgrade")).success);
+    REQUIRE(f.pacmanCalls()
+            == QList<QStringList> { { "-Rs", "--noconfirm", "--", "vlc" },
+                                    { "-Rdd", "--noconfirm", "--", "vlc" },
+                                    { "-Syu", "--noconfirm" } });
+}
+
+TEST_CASE("A failing pacman reports the output tail", "[integration]")
+{
+    HelperFixture f;
+    writeFile(f.path("exitcode"), "1\n");
+    const FinishedSignal finished = f.client->waitFinished(f.client->start("Install", { names({ "vim" }), false }));
+    REQUIRE_FALSE(finished.success);
+    REQUIRE(finished.message.contains("fake pacman: line 2"));
+    REQUIRE(finished.message.contains("exited with code 1"));
+}
+
+TEST_CASE("One operation at a time; Cancel sends SIGINT for the owner only", "[integration]")
+{
+    HelperFixture f;
+    writeFile(f.path("hold"), "");
+    const QString id = f.client->start("Install", { names({ "vim" }), false });
+    REQUIRE(waitUntil([&f, &id]() { return f.client->outputLines(id).size() == 2; }));
+
+    REQUIRE(errorName(f.client->call("Install", { names({ "emacs" }), false })) == HelperDBus::errorBusy);
+    REQUIRE(errorName(f.other->call("Upgrade")) == HelperDBus::errorBusy);
+    REQUIRE(errorName(f.client->call("RemoveStaleLock")) == HelperDBus::errorBusy);
+    REQUIRE(errorName(f.other->call("Cancel", { id })) == HelperDBus::errorNotAuthorized);
+    REQUIRE(f.pacmanCalls().size() == 1);
+
+    const QDBusMessage cancel = f.client->call("Cancel", { id });
+    REQUIRE(cancel.type() == QDBusMessage::ReplyMessage);
+    const FinishedSignal finished = f.client->waitFinished(id);
+    REQUIRE_FALSE(finished.success);
+    REQUIRE(finished.message.contains("interrupted"));
+    REQUIRE(finished.message.contains("cancelled"));
+    REQUIRE(readFile(f.path("signals")) == "SIGINT\n");
+
+    // Free again afterwards.
+    QFile::remove(f.path("hold"));
+    REQUIRE(f.client->waitFinished(f.client->start("Install", { names({ "emacs" }), false })).success);
+}
+
+TEST_CASE("The helper keeps serving while polkit is waiting for the user", "[integration]")
+{
+    HelperFixture f;
+    f.polkit.mode = PolkitStub::Mode::Hold;
+    QDBusPendingCall install = f.client->callAsync("Install", { names({ "vim" }), false });
+    REQUIRE(waitUntil([&f]() { return f.polkit.heldCount() == 1; }));
+
+    // Answered at once although the first call is still waiting for polkit.
+    REQUIRE(errorName(f.other->call("Install", { names({ "--bad" }), false })) == HelperDBus::errorInvalidArgument);
+    REQUIRE(errorName(f.other->call("Cancel", { "no-such-id" })) == HelperDBus::errorInvalidArgument);
+    REQUIRE_FALSE(install.isFinished());
+
+    f.polkit.release(f.polkitConnection(), true);
+    REQUIRE(waitUntil([&install]() { return install.isFinished(); }));
+    REQUIRE(install.reply().type() == QDBusMessage::ReplyMessage);
+    REQUIRE(f.client->waitFinished(install.reply().arguments().first().toString()).success);
+}
+
+TEST_CASE("SetRepositoryEnabled rewrites pacman.conf atomically with a backup", "[integration]")
+{
+    HelperFixture f;
+    const QString conf = f.path("pacman.conf");
+
+    const QString id = f.client->start("SetRepositoryEnabled", { "multilib", true });
+    REQUIRE(f.client->waitFinished(id).success);
+    REQUIRE(f.polkit.requests.last().actionId == HelperDBus::actionConfigureRepositories);
+    REQUIRE(PacmanConf::isMultilibEnabled(QString::fromUtf8(readFile(conf))));
+    REQUIRE(readFile(conf + ".bak") == stockPacmanConf.toUtf8());
+    REQUIRE(QFileInfo(conf).permissions().testFlag(QFileDevice::ReadOther));
+    REQUIRE(f.pacmanCalls().isEmpty());
+    REQUIRE(QDir(f.path("")).entryList({ ".pacman.conf.*" }, QDir::Files | QDir::Hidden).isEmpty());
+
+    REQUIRE(f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "multilib", false })).success);
+    REQUIRE(readFile(conf) == stockPacmanConf.toUtf8());
+
+    // chaotic-aur: keyring and mirrorlist first, then the section.
+    REQUIRE(f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "chaotic-aur", true })).success);
+    REQUIRE(
+        f.pacmanCalls()
+        == QList<QStringList> { { "-S", "--needed", "--noconfirm", "--", "chaotic-keyring", "chaotic-mirrorlist" } });
+    REQUIRE(PacmanConf::isChaoticAurEnabled(QString::fromUtf8(readFile(conf))));
+
+    // If the keyring install fails, pacman.conf is left alone.
+    REQUIRE(f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "chaotic-aur", false })).success);
+    const QByteArray disabled = readFile(conf);
+    writeFile(f.path("exitcode"), "1\n");
+    REQUIRE_FALSE(f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "chaotic-aur", true })).success);
+    REQUIRE(readFile(conf) == disabled);
+}
+
+TEST_CASE("InstallBuilt stages a real package privately and installs it with -U", "[integration]")
+{
+    HelperFixture f;
+    const QString package = buildPackage(f.path("build"));
+    const int fd = ::open(QFile::encodeName(package).constData(), O_RDONLY | O_CLOEXEC);
+    REQUIRE(fd >= 0);
+    const QString id = f.client->start("InstallBuilt", { fdList({ fd }), true });
+    ::close(fd);
+
+    const FinishedSignal finished = f.client->waitFinished(id);
+    INFO(finished.message.toStdString());
+    REQUIRE(finished.success);
+
+    const QList<QStringList> calls = f.pacmanCalls();
+    REQUIRE(calls.size() == 1);
+    const QStringList& argv = calls.first();
+    REQUIRE(argv.size() == 5);
+    REQUIRE(argv.mid(0, 4) == QStringList { "-U", "--noconfirm", "--asdeps", "--" });
+    REQUIRE(argv[4].startsWith(f.path("staging") + "/"));
+    REQUIRE_FALSE(argv[4].startsWith(QFileInfo(package).path()));
+    // pacman saw a byte-identical copy in a 0700 directory, removed afterwards.
+    REQUIRE(readFile(f.path("staged")) == QString("staged %1 700\n").arg(sha256(package)).toUtf8());
+    REQUIRE_FALSE(QFileInfo::exists(QFileInfo(argv[4]).path()));
+    REQUIRE(QDir(f.path("staging")).entryList(QDir::NoDotAndDotDot | QDir::AllEntries).isEmpty());
+}
+
+TEST_CASE("InstallBuilt rejects files that are not packages", "[integration]")
+{
+    HelperFixture f;
+    writeFile(f.path("garbage.pkg.tar.zst"), "this is not a package\n");
+    const int fd = ::open(QFile::encodeName(f.path("garbage.pkg.tar.zst")).constData(), O_RDONLY | O_CLOEXEC);
+    REQUIRE(fd >= 0);
+    const QString id = f.client->start("InstallBuilt", { fdList({ fd }), false });
+    ::close(fd);
+
+    const FinishedSignal finished = f.client->waitFinished(id);
+    REQUIRE_FALSE(finished.success);
+    REQUIRE(finished.message.contains("not a valid package"));
+    REQUIRE(f.pacmanCalls().isEmpty());
+    REQUIRE(QDir(f.path("staging")).entryList(QDir::NoDotAndDotDot | QDir::AllEntries).isEmpty());
+}
+
+TEST_CASE("RemoveStaleLock only removes the lock when no pacman runs", "[integration]")
+{
+    HelperFixture f;
+    const QString lock = f.path("db/db.lck");
+
+    REQUIRE(f.client->call("RemoveStaleLock").arguments() == QVariantList { false });  // no lock
+
+    writeFile(lock, "");
+    REQUIRE(QDir().mkpath(f.path("proc/4242")));
+    writeFile(f.path("proc/4242/comm"), "pacman\n");
+    REQUIRE(f.client->call("RemoveStaleLock").arguments() == QVariantList { false });
+    REQUIRE(QFile::exists(lock));
+
+    QDir(f.path("proc/4242")).removeRecursively();
+    REQUIRE(f.client->call("RemoveStaleLock").arguments() == QVariantList { true });
+    REQUIRE_FALSE(QFile::exists(lock));
+}
+
+TEST_CASE("The helper exits when idle", "[integration]")
+{
+    // A separate instance with a short idle timeout: nothing else may own the
+    // name, so this test starts its own helper without the fixture.
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    QProcess helper;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("EXPLORER_HELPER_IDLE_TIMEOUT_MS", "300");
+    env.insert("EXPLORER_HELPER_PACMAN", dir.filePath("none"));
+    env.insert("EXPLORER_HELPER_PACMAN_CONF", dir.filePath("pacman.conf"));
+    helper.setProcessEnvironment(env);
+    helper.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+    helper.start(EXPLORER_HELPER_BINARY, { "--session-bus" });
+    REQUIRE(helper.waitForStarted());
+    const bool exited = waitUntil([&helper]() { return helper.state() == QProcess::NotRunning; }, 10000);
+    if (!exited)
+    {
+        helper.kill();
+        helper.waitForFinished();
+    }
+    REQUIRE(exited);
+    REQUIRE(helper.exitStatus() == QProcess::NormalExit);
+    REQUIRE(helper.exitCode() == 0);
+}
+
+int main(int argc, char* argv[])
+{
+    if (::geteuid() == 0)
+    {
+        // The helper refuses --session-bus as root, and makepkg refuses root.
+        return 77;  // CTest SKIP_RETURN_CODE
+    }
+    QCoreApplication app(argc, argv);
+    qDBusRegisterMetaType<QList<QDBusUnixFileDescriptor>>();
+    if (!QDBusConnection::sessionBus().isConnected())
+    {
+        return 77;
+    }
+    return Catch::Session().run(argc, argv);
+}
+
+#include "test_helper_integration.moc"

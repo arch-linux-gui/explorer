@@ -55,3 +55,41 @@ target_compile_options(explorer_helper_tests PRIVATE
 )
 
 catch_discover_tests(explorer_helper_tests)
+
+# End-to-end test of explorer-helper on a private session bus with a stub
+# polkit and a fake pacman (see the file's header). Skipped (exit code 77)
+# when run as root, where the helper refuses --session-bus.
+find_program(DBUS_RUN_SESSION dbus-run-session)
+if(DBUS_RUN_SESSION)
+    add_executable(explorer_helper_integration_tests
+        test_helper_integration.cpp
+    )
+
+    target_link_libraries(explorer_helper_integration_tests PRIVATE
+        core
+        Qt6::Core
+        Qt6::DBus
+        Catch2::Catch2
+    )
+
+    target_compile_definitions(explorer_helper_integration_tests PRIVATE
+        EXPLORER_HELPER_BINARY="$<TARGET_FILE:explorer-helper>"
+    )
+    add_dependencies(explorer_helper_integration_tests explorer-helper)
+
+    target_compile_options(explorer_helper_integration_tests PRIVATE
+        -Wall
+        -Wextra
+        -Wpedantic
+    )
+
+    add_test(NAME helper_integration
+        COMMAND ${DBUS_RUN_SESSION} -- $<TARGET_FILE:explorer_helper_integration_tests>
+    )
+    set_tests_properties(helper_integration PROPERTIES
+        TIMEOUT 180
+        SKIP_RETURN_CODE 77
+    )
+else()
+    message(STATUS "dbus-run-session not found: explorer-helper integration test disabled")
+endif()
