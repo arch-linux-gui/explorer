@@ -26,6 +26,8 @@ add_library(core STATIC
     progress_parser.h
     safe_link.cpp
     safe_link.h
+    srcinfo.cpp
+    srcinfo.h
 )
 
 target_include_directories(core PUBLIC ${ALPM_INCLUDE_DIRS})

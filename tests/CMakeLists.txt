@@ -13,6 +13,7 @@ add_executable(explorer_tests
     test_partial_upgrade.cpp
     test_progress_parser.cpp
     test_safe_link.cpp
+    test_srcinfo.cpp
 )
 
 target_link_libraries(explorer_tests PRIVATE
