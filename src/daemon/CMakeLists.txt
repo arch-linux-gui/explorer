@@ -36,11 +36,14 @@ add_executable(explorer-helper
     main.cpp
     helper_service.cpp
     helper_service.h
+    polkit_authority.cpp
+    polkit_authority.h
 )
 
 target_link_libraries(explorer-helper PRIVATE
     helper_core
     Qt6::Core
+    Qt6::Concurrent
     Qt6::DBus
 )
 

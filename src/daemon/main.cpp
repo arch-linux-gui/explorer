@@ -1,40 +1,62 @@
+// explorer-helper: privileged D-Bus helper of explorer. See helper_service.h
+// for the interface and helper_config.h for the --session-bus test mode.
+#include "core/helper_dbus.h"
+#include "helper_config.h"
 #include "helper_service.h"
+#include "polkit_authority.h"
+
 #include <QCoreApplication>
 #include <QDBusConnection>
 #include <QDBusError>
-#include <QDebug>
+#include <QDBusMetaType>
+#include <QDBusUnixFileDescriptor>
+#include <QProcessEnvironment>
+
+#include <spdlog/spdlog.h>
+#include <unistd.h>
 
 int main(int argc, char* argv[])
 {
     QCoreApplication app(argc, argv);
 
-    if (!QDBusConnection::systemBus().isConnected())
+    const HelperConfigResult resolved
+        = resolveHelperConfig(app.arguments().mid(1), QProcessEnvironment::systemEnvironment(), ::geteuid());
+    if (!resolved.ok)
     {
-        qCritical() << "Cannot connect to the D-Bus system bus.\n"
-                    << "To start it, run:\n"
-                    << "\teval `dbus-launch --auto-syntax`\n";
+        spdlog::critical("{}", resolved.error.toStdString());
+        return 2;
+    }
+    const HelperConfig& config = resolved.config;
+
+    QDBusConnection bus = config.sessionBus ? QDBusConnection::sessionBus() : QDBusConnection::systemBus();
+    if (!bus.isConnected())
+    {
+        spdlog::critical("cannot connect to the D-Bus {} bus: {}",
+                         config.sessionBus ? "session" : "system",
+                         bus.lastError().message().toStdString());
+        return 1;
+    }
+    if (!bus.connectionCapabilities().testFlag(QDBusConnection::UnixFileDescriptorPassing))
+    {
+        spdlog::warn("the bus does not support passing file descriptors; InstallBuilt will fail");
+    }
+
+    PolkitAuthority::registerTypes();
+    qDBusRegisterMetaType<QList<QDBusUnixFileDescriptor>>();
+
+    HelperService service(config, bus);
+    if (!bus.registerObject(
+            QString::fromLatin1(HelperDBus::objectPath), &service, QDBusConnection::ExportScriptableSlots))
+    {
+        spdlog::critical("cannot register the D-Bus object: {}", bus.lastError().message().toStdString());
+        return 1;
+    }
+    if (!bus.registerService(QString::fromLatin1(HelperDBus::serviceName)))
+    {
+        spdlog::critical("cannot own {}: {}", HelperDBus::serviceName, bus.lastError().message().toStdString());
         return 1;
     }
 
-    HelperService daemon;
-
-    // Register our object
-    if (!QDBusConnection::systemBus().registerObject("/org/arkalinuxgui/Explorer1",
-                                                     &daemon,
-                                                     QDBusConnection::ExportAllSlots
-                                                         | QDBusConnection::ExportAllSignals))
-    {
-        qCritical() << "Cannot register D-Bus object:" << QDBusConnection::systemBus().lastError().message();
-        return 1;
-    }
-
-    // Register the service name
-    if (!QDBusConnection::systemBus().registerService("org.arkalinuxgui.Explorer1"))
-    {
-        qCritical() << "Cannot set D-Bus service name:" << QDBusConnection::systemBus().lastError().message();
-        return 1;
-    }
-
-    qDebug() << "explorer-helper started successfully. Listening for D-Bus requests...";
+    spdlog::info("explorer-helper ready on the {} bus", config.sessionBus ? "session" : "system");
     return app.exec();
 }

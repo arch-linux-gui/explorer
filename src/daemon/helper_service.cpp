@@ -1,549 +1,611 @@
 #include "helper_service.h"
-#include <QDBusConnection>
-#include <QDBusInterface>
-#include <QDBusMessage>
-#include <QDBusReply>
-#include <QDebug>
-#include <QFile>
-#include <QTextStream>
-#include <sys/types.h>
-#include <unistd.h>
 
-HelperService::HelperService(QObject* parent)
-    : QObject(parent)
-    , m_process(std::make_unique<QProcess>())
+#include "core/atomic_file.h"
+#include "core/helper_dbus.h"
+#include "core/pacman_conf.h"
+#include "core/pacman_conf_edit.h"
+#include "helper_commands.h"
+#include "polkit_authority.h"
+#include "proc_scan.h"
+#include "staging.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QFutureWatcher>
+#include <QUuid>
+#include <QtConcurrent/QtConcurrentRun>
+
+#include <csignal>
+#include <spdlog/spdlog.h>
+#include <sys/stat.h>
+
+namespace
 {
 
-    connect(m_process.get(), &QProcess::finished, this, &HelperService::onProcessFinished);
-    connect(m_process.get(), &QProcess::errorOccurred, this, &HelperService::onProcessError);
-    connect(m_process.get(), &QProcess::readyReadStandardOutput, this, &HelperService::onProcessOutput);
-    connect(m_process.get(), &QProcess::readyReadStandardError, this, &HelperService::onProcessOutput);
+// More fds than any AUR build produces; bounds the work per call.
+constexpr qsizetype maxPackageFiles = 64;
 
-    m_process->setProcessChannelMode(QProcess::MergedChannels);
+QString busyText()
+{
+    return QStringLiteral("another operation is running");
+}
+
+QString cancelledText()
+{
+    return QStringLiteral("Operation cancelled");
+}
+
+}  // namespace
+
+struct HelperService::Operation
+{
+    QString id;
+    QString owner;  // unique bus name of the caller that started it
+    OutputBuffer output;
+    bool cancelled = false;
+    QPointer<QProcess> process;
+    std::function<bool()> onSuccess;  // runs after pacman exits with 0
+    QPointer<QFutureWatcher<Staging::Result>> staging;
+    QList<QDBusUnixFileDescriptor> packageFiles;  // kept open while staging
+    QString stagingDirectory;
+};
+
+HelperService::HelperService(const HelperConfig& config, const QDBusConnection& bus, QObject* parent)
+    : QObject(parent)
+    , m_config(config)
+    , m_bus(bus)
+    , m_polkit(
+          new PolkitAuthority(config.sessionBus ? QDBusConnection::sessionBus() : QDBusConnection::systemBus(), this))
+    , m_idleTimer(new QTimer(this))
+{
+    m_idleTimer->setSingleShot(true);
+    m_idleTimer->setInterval(m_config.idleTimeoutMs);
+    connect(m_idleTimer,
+            &QTimer::timeout,
+            this,
+            []()
+            {
+                spdlog::info("idle, exiting");
+                QCoreApplication::quit();
+            });
+    updateIdleTimer();
 }
 
 HelperService::~HelperService()
 {
-    if (m_process && m_process->state() != QProcess::NotRunning)
+    // Never reached with an operation running (the helper only quits when
+    // idle), but if it were: QProcess's destructor would SIGKILL pacman
+    // mid-transaction. Leave the child running instead.
+    if (m_operation && m_operation->process && m_operation->process->state() != QProcess::NotRunning)
     {
-        m_process->terminate();
-        m_process->waitForFinished(3000);
+        m_operation->process->setParent(nullptr);
     }
 }
 
-bool HelperService::checkAuthorization(const QString& actionId)
+// ---------------------------------------------------------------------------
+// D-Bus methods
+// ---------------------------------------------------------------------------
+
+QString HelperService::Install(const QStringList& names, bool asDeps)
 {
-    if (!calledFromDBus())
+    QString error;
+    if (!HelperCommands::validatePackageNames(names, error))
     {
-        qWarning() << "Method not called from D-Bus!";
+        sendErrorReply(QString::fromLatin1(HelperDBus::errorInvalidArgument), error);
+        return { };
+    }
+    if (m_operation)
+    {
+        sendErrorReply(QString::fromLatin1(HelperDBus::errorBusy), busyText());
+        return { };
+    }
+    authorizeThen(HelperDBus::actionManagePackages,
+                  [this, names, asDeps](const QDBusMessage& request)
+                  {
+                      if (rejectIfBusy(request))
+                      {
+                          return;
+                      }
+                      beginOperation(request);
+                      startPacman(HelperCommands::install(names, asDeps));
+                  });
+    return { };
+}
+
+QString HelperService::Remove(const QStringList& names, bool force)
+{
+    QString error;
+    if (!HelperCommands::validatePackageNames(names, error))
+    {
+        sendErrorReply(QString::fromLatin1(HelperDBus::errorInvalidArgument), error);
+        return { };
+    }
+    if (m_operation)
+    {
+        sendErrorReply(QString::fromLatin1(HelperDBus::errorBusy), busyText());
+        return { };
+    }
+    authorizeThen(HelperDBus::actionManagePackages,
+                  [this, names, force](const QDBusMessage& request)
+                  {
+                      if (rejectIfBusy(request))
+                      {
+                          return;
+                      }
+                      beginOperation(request);
+                      startPacman(HelperCommands::remove(names, force));
+                  });
+    return { };
+}
+
+QString HelperService::Upgrade()
+{
+    if (m_operation)
+    {
+        sendErrorReply(QString::fromLatin1(HelperDBus::errorBusy), busyText());
+        return { };
+    }
+    authorizeThen(HelperDBus::actionManagePackages,
+                  [this](const QDBusMessage& request)
+                  {
+                      if (rejectIfBusy(request))
+                      {
+                          return;
+                      }
+                      beginOperation(request);
+                      startPacman(HelperCommands::upgrade());
+                  });
+    return { };
+}
+
+QString HelperService::InstallBuilt(const QList<QDBusUnixFileDescriptor>& packageFiles, bool asDeps)
+{
+    if (packageFiles.isEmpty() || packageFiles.size() > maxPackageFiles)
+    {
+        sendErrorReply(QString::fromLatin1(HelperDBus::errorInvalidArgument),
+                       QStringLiteral("expected 1 to %1 package files").arg(maxPackageFiles));
+        return { };
+    }
+    for (const QDBusUnixFileDescriptor& file : packageFiles)
+    {
+        struct stat st { };
+        if (!file.isValid() || ::fstat(file.fileDescriptor(), &st) != 0 || !S_ISREG(st.st_mode))
+        {
+            sendErrorReply(QString::fromLatin1(HelperDBus::errorInvalidArgument),
+                           QStringLiteral("every package file must be an open regular file"));
+            return { };
+        }
+    }
+    if (m_operation)
+    {
+        sendErrorReply(QString::fromLatin1(HelperDBus::errorBusy), busyText());
+        return { };
+    }
+    authorizeThen(HelperDBus::actionManagePackages,
+                  [this, packageFiles, asDeps](const QDBusMessage& request)
+                  {
+                      if (rejectIfBusy(request))
+                      {
+                          return;
+                      }
+                      Operation& operation = beginOperation(request);
+                      operation.packageFiles = packageFiles;
+
+                      QList<int> fds;
+                      for (const QDBusUnixFileDescriptor& file : packageFiles)
+                      {
+                          fds << file.fileDescriptor();
+                      }
+
+                      // Copying and loading packages can take a while: keep the event
+                      // loop (and so the bus) responsive. The worker has its own alpm
+                      // handle and touches nothing else.
+                      auto* watcher = new QFutureWatcher<Staging::Result>(this);
+                      operation.staging = watcher;
+                      connect(watcher,
+                              &QFutureWatcher<Staging::Result>::finished,
+                              this,
+                              [this, watcher, asDeps]()
+                              {
+                                  watcher->deleteLater();
+                                  if (m_operation && m_operation->staging == watcher)
+                                  {
+                                      onStagingDone(asDeps);
+                                  }
+                              });
+                      watcher->setFuture(QtConcurrent::run(Staging::stagePackages, fds, m_config.stagingDir, dbPath()));
+                  });
+    return { };
+}
+
+QString HelperService::SetRepositoryEnabled(const QString& repository, bool enabled)
+{
+    if (!HelperCommands::isConfigurableRepository(repository))
+    {
+        sendErrorReply(QString::fromLatin1(HelperDBus::errorInvalidArgument),
+                       QStringLiteral("only multilib and chaotic-aur can be configured"));
+        return { };
+    }
+    if (m_operation)
+    {
+        sendErrorReply(QString::fromLatin1(HelperDBus::errorBusy), busyText());
+        return { };
+    }
+    authorizeThen(HelperDBus::actionConfigureRepositories,
+                  [this, repository, enabled](const QDBusMessage& request)
+                  {
+                      if (rejectIfBusy(request))
+                      {
+                          return;
+                      }
+                      beginOperation(request);
+                      if (enabled && repository == QLatin1String("chaotic-aur"))
+                      {
+                          // The repository is unusable without its key and
+                          // mirrorlist; ALG ships both in [alg-repo].
+                          startPacman(HelperCommands::installChaoticKeyring(),
+                                      [this, repository, enabled]() { return rewritePacmanConf(repository, enabled); });
+                          return;
+                      }
+                      finishOperation(rewritePacmanConf(repository, enabled));
+                  });
+    return { };
+}
+
+void HelperService::Cancel(const QString& operationId)
+{
+    if (!m_operation || m_operation->id != operationId)
+    {
+        sendErrorReply(QString::fromLatin1(HelperDBus::errorInvalidArgument),
+                       QStringLiteral("no running operation with this id"));
+        return;
+    }
+    if (message().service() != m_operation->owner)
+    {
+        sendErrorReply(QString::fromLatin1(HelperDBus::errorNotAuthorized),
+                       QStringLiteral("only the caller that started an operation can cancel it"));
+        return;
+    }
+    authorizeThen(HelperDBus::actionManagePackages,
+                  [this, operationId](const QDBusMessage& request)
+                  {
+                      if (!m_operation || m_operation->id != operationId)
+                      {
+                          replyError(request,
+                                     HelperDBus::errorInvalidArgument,
+                                     QStringLiteral("no running operation with this id"));
+                          return;
+                      }
+                      m_operation->cancelled = true;
+                      QProcess* process = m_operation->process;
+                      // SIGINT only, and only to our own child: pacman then
+                      // aborts cleanly, or refuses while committing.
+                      if (process && process->state() == QProcess::Running && process->processId() > 0)
+                      {
+                          ::kill(static_cast<pid_t>(process->processId()), SIGINT);
+                      }
+                      m_bus.send(request.createReply());
+                  });
+}
+
+bool HelperService::RemoveStaleLock()
+{
+    if (m_operation)
+    {
+        sendErrorReply(QString::fromLatin1(HelperDBus::errorBusy), busyText());
         return false;
     }
+    authorizeThen(HelperDBus::actionManagePackages,
+                  [this](const QDBusMessage& request)
+                  {
+                      if (rejectIfBusy(request))
+                      {
+                          return;
+                      }
+                      const QString lock = QDir(dbPath()).filePath(QStringLiteral("db.lck"));
+                      bool removed = false;
+                      if (QFileInfo::exists(lock) && !ProcScan::isProcessRunning(m_config.procRoot, "pacman"))
+                      {
+                          removed = QFile::remove(lock);
+                          spdlog::info("removed stale lock {}: {}", lock.toStdString(), removed);
+                      }
+                      m_bus.send(request.createReply(QVariant(removed)));
+                  });
+    return false;
+}
 
-    QDBusMessage msg = message();
-    QString sender = msg.service();
+// ---------------------------------------------------------------------------
+// Requests
+// ---------------------------------------------------------------------------
 
-    // Call polkit to check authorization
-    QDBusInterface polkit("org.freedesktop.PolicyKit1",
-                          "/org/freedesktop/PolicyKit1/Authority",
-                          "org.freedesktop.PolicyKit1.Authority",
-                          QDBusConnection::systemBus());
+void HelperService::authorizeThen(const char* actionId, AuthorizedHandler handler)
+{
+    setDelayedReply(true);
+    const QDBusMessage request = message();
+    ++m_pendingAuthorizations;
+    updateIdleTimer();
 
-    if (!polkit.isValid())
+    m_polkit->checkAuthorization(request.service(),
+                                 QString::fromLatin1(actionId),
+                                 [this, request, handler = std::move(handler)](bool authorized, const QString& error)
+                                 {
+                                     --m_pendingAuthorizations;
+                                     if (authorized)
+                                     {
+                                         handler(request);
+                                     }
+                                     else
+                                     {
+                                         spdlog::warn(
+                                             "{} denied: {}", request.service().toStdString(), error.toStdString());
+                                         replyError(request, HelperDBus::errorNotAuthorized, error);
+                                     }
+                                     updateIdleTimer();
+                                 });
+}
+
+bool HelperService::rejectIfBusy(const QDBusMessage& request)
+{
+    if (!m_operation)
     {
-        qCritical() << "Failed to connect to polkit!";
-        sendErrorReply(QDBusError::Failed, "Failed to connect to polkit");
         return false;
     }
-
-    // Prepare Subject struct (SystemBusName)
-    QVariantMap subject;
-    subject.insert("subject-kind", "system-bus-name");
-    subject.insert("name", sender);
-
-    // Prepare Details map (empty)
-    QVariantMap details;
-
-    // CheckAuthorization flags:
-    // 1 = AllowUserInteraction (show password dialog)
-    uint flags = 1;
-
-    QDBusReply<QDBusArgument> reply
-        = polkit.call("CheckAuthorization", QVariant(subject), actionId, QVariant(details), flags, "");
-
-    if (!reply.isValid())
-    {
-        qCritical() << "Polkit call failed:" << reply.error().message();
-        sendErrorReply(QDBusError::AccessDenied, "Authorization check failed");
-        return false;
-    }
-
-    QDBusArgument arg = reply.value();
-    bool isAuthorized = false;
-    bool isChallenge = false;
-    QVariantMap resultDetails;
-
-    // Parse the struct returned by CheckAuthorization
-    // struct { boolean is_authorized, boolean is_challenge, dict details }
-    arg.beginStructure();
-    arg >> isAuthorized >> isChallenge >> resultDetails;
-    arg.endStructure();
-
-    if (!isAuthorized)
-    {
-        qWarning() << "Polkit authorization denied for" << actionId;
-        sendErrorReply(QDBusError::AccessDenied, "Not authorized");
-        return false;
-    }
-
+    replyError(request, HelperDBus::errorBusy, busyText());
     return true;
 }
 
-void HelperService::executeCommand(const QString& command, const QStringList& args)
+void HelperService::replyError(const QDBusMessage& request, const char* errorName, const QString& text)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
-
-    if (m_process->state() != QProcess::NotRunning)
-    {
-        emit OperationFinished(false, "Another operation is already running");
-        return;
-    }
-
-    QString fullCommand = command + " " + args.join(" ");
-    qDebug() << "Executing:" << fullCommand;
-    emit OperationOutput(">> Executing: " + fullCommand + "\n");
-
-    m_process->start(command, args);
+    m_bus.send(request.createErrorReply(QString::fromLatin1(errorName), text));
 }
 
-void HelperService::StartInstall(const QString& packageName)
+HelperService::Operation& HelperService::beginOperation(const QDBusMessage& request)
 {
-    setDelayedReply(true);
-    if (!checkAuthorization("org.arkalinuxgui.explorer.manage-packages"))
-    {
-        return;  // sendErrorReply already called
-    }
-
-    executeCommand("pacman", QStringList() << "-S" << packageName << "--noconfirm");
+    m_operation = std::make_unique<Operation>();
+    m_operation->id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    m_operation->owner = request.service();
+    spdlog::info("operation {} ({}) for {}",
+                 m_operation->id.toStdString(),
+                 request.member().toStdString(),
+                 m_operation->owner.toStdString());
+    // The reply goes out before any signal of the operation.
+    m_bus.send(request.createReply(QVariant(m_operation->id)));
+    updateIdleTimer();
+    return *m_operation;
 }
 
-void HelperService::StartLocalInstall(const QString& packagePath)
+// ---------------------------------------------------------------------------
+// pacman
+// ---------------------------------------------------------------------------
+
+void HelperService::startPacman(const QStringList& arguments, std::function<bool()> onSuccess)
 {
-    setDelayedReply(true);
-    if (!checkAuthorization("org.arkalinuxgui.explorer.manage-packages"))
-    {
-        return;
-    }
+    auto* process = new QProcess(this);
+    process->setProgram(m_config.pacman);
+    process->setArguments(arguments);
+    process->setProcessChannelMode(QProcess::MergedChannels);
+    process->setStandardInputFile(QProcess::nullDevice());
+    m_operation->process = process;
+    m_operation->onSuccess = std::move(onSuccess);
 
-    executeCommand("pacman", QStringList() << "-U" << packagePath << "--noconfirm");
-}
-
-void HelperService::StartUninstall(const QString& packageName)
-{
-    setDelayedReply(true);
-    if (!checkAuthorization("org.arkalinuxgui.explorer.manage-packages"))
-    {
-        return;
-    }
-
-    executeCommand("pacman", QStringList() << "-Rdd" << packageName << "--noconfirm");
-}
-
-void HelperService::StartUpdate(const QString& packageName)
-{
-    setDelayedReply(true);
-    if (!checkAuthorization("org.arkalinuxgui.explorer.manage-packages"))
-    {
-        return;
-    }
-
-    executeCommand("pacman", QStringList() << "-S" << packageName << "--noconfirm");
-}
-
-void HelperService::StartUpdateAll()
-{
-    setDelayedReply(true);
-    if (!checkAuthorization("org.arkalinuxgui.explorer.manage-packages"))
-    {
-        return;
-    }
-
-    executeCommand("pacman", QStringList() << "-Syu" << "--noconfirm");
-}
-
-void HelperService::StartSyncRepos()
-{
-    setDelayedReply(true);
-    if (!checkAuthorization("org.arkalinuxgui.explorer.manage-packages"))
-    {
-        return;
-    }
-
-    executeCommand("pacman", QStringList() << "-Sy");
-}
-
-void HelperService::StartSetupChaoticAur()
-{
-    setDelayedReply(true);
-    if (!checkAuthorization("org.arkalinuxgui.explorer.manage-packages"))
-    {
-        return;
-    }
-
-    QString script = "cd /tmp && "
-                     "rm -f chaotic-keyring.pkg.tar.zst chaotic-mirrorlist.pkg.tar.zst && "
-                     "curl -L -O https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-keyring.pkg.tar.zst && "
-                     "curl -L -O https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-mirrorlist.pkg.tar.zst && "
-                     "pacman -U --noconfirm chaotic-keyring.pkg.tar.zst chaotic-mirrorlist.pkg.tar.zst";
-
-    executeCommand("bash", QStringList() << "-c" << script);
-}
-
-void HelperService::StartRemoveChaoticAur()
-{
-    setDelayedReply(true);
-    if (!checkAuthorization("org.arkalinuxgui.explorer.manage-packages"))
-    {
-        return;
-    }
-
-    executeCommand("pacman", QStringList() << "-Rns" << "--noconfirm" << "chaotic-keyring" << "chaotic-mirrorlist");
-}
-
-void HelperService::CancelOperation()
-{
-    if (!checkAuthorization("org.arkalinuxgui.explorer.manage-packages"))
-    {
-        return;
-    }
-
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (m_process && m_process->state() != QProcess::NotRunning)
-    {
-        emit OperationOutput("\n>>> Operation cancelled by user <<<\n");
-
-        QProcess killProcess;
-        killProcess.start("bash", QStringList() << "-c" << "pkill -TERM pacman");
-        killProcess.waitForFinished(2000);
-
-        m_process->terminate();
-        if (!m_process->waitForFinished(3000))
-        {
-            killProcess.start("bash", QStringList() << "-c" << "pkill -KILL pacman");
-            killProcess.waitForFinished(2000);
-            m_process->kill();
-            m_process->waitForFinished(1000);
-        }
-
-        emit OperationFinished(false, "Operation cancelled by user");
-    }
-}
-
-bool HelperService::RemoveLockFile()
-{
-    if (!checkAuthorization("org.arkalinuxgui.explorer.configure-repositories"))
-    {
-        return false;  // Error reply handled
-    }
-
-    QFile lockFile("/var/lib/pacman/db.lck");
-    if (lockFile.exists())
-    {
-        return lockFile.remove();
-    }
-    return true;
-}
-
-// ==========================================
-// Config Editing Helper Implementations
-// ==========================================
-
-bool HelperService::enableMultilibInPacmanConf()
-{
-    QFile file("/etc/pacman.conf");
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
-    {
-        return false;
-    }
-
-    QStringList lines;
-    QTextStream in(&file);
-    bool multilibSectionFound = false;
-
-    while (!in.atEnd())
-    {
-        QString line = in.readLine();
-        if (line.trimmed() == "#[multilib]")
-        {
-            lines.append("[multilib]");
-            multilibSectionFound = true;
-        }
-        else if (multilibSectionFound && line.trimmed().startsWith("#Include") && line.contains("mirrorlist"))
-        {
-            lines.append(line.mid(1));
-            multilibSectionFound = false;
-        }
-        else
-        {
-            lines.append(line);
-        }
-    }
-    file.close();
-
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate))
-    {
-        return false;
-    }
-    QTextStream out(&file);
-    for (const QString& line : lines)
-    {
-        out << line << "\n";
-    }
-    return true;
-}
-
-bool HelperService::disableMultilibInPacmanConf()
-{
-    QFile file("/etc/pacman.conf");
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
-    {
-        return false;
-    }
-
-    QStringList lines;
-    QTextStream in(&file);
-    bool inMultilibSection = false;
-
-    while (!in.atEnd())
-    {
-        QString line = in.readLine();
-        QString trimmedLine = line.trimmed();
-
-        if (trimmedLine == "[multilib]")
-        {
-            lines.append("#[multilib]");
-            inMultilibSection = true;
-        }
-        else if (inMultilibSection && trimmedLine.startsWith("Include") && trimmedLine.contains("mirrorlist"))
-        {
-            lines.append("#" + line);
-            inMultilibSection = false;
-        }
-        else if (trimmedLine.startsWith("[") && trimmedLine != "[multilib]")
-        {
-            lines.append(line);
-            inMultilibSection = false;
-        }
-        else
-        {
-            lines.append(line);
-        }
-    }
-    file.close();
-
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate))
-    {
-        return false;
-    }
-    QTextStream out(&file);
-    for (const QString& line : lines)
-    {
-        out << line << "\n";
-    }
-    return true;
-}
-
-bool HelperService::enableChaoticAurInPacmanConf()
-{
-    QFile file("/etc/pacman.conf");
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
-    {
-        return false;
-    }
-
-    QStringList lines;
-    QTextStream in(&file);
-    bool inCommentedChaoticAurSection = false;
-    bool chaoticAurSectionExists = false;
-
-    while (!in.atEnd())
-    {
-        QString line = in.readLine();
-        QString trimmedLine = line.trimmed();
-
-        if (trimmedLine == "[chaotic-aur]" || trimmedLine == "#[chaotic-aur]")
-        {
-            chaoticAurSectionExists = true;
-            if (trimmedLine == "#[chaotic-aur]")
+    connect(process,
+            &QProcess::started,
+            this,
+            [this, process]()
             {
-                lines.append("[chaotic-aur]");
-                inCommentedChaoticAurSection = true;
-            }
-            else
+                // Cancel arrived while pacman was still starting.
+                if (m_operation && m_operation->process == process && m_operation->cancelled)
+                {
+                    ::kill(static_cast<pid_t>(process->processId()), SIGINT);
+                }
+            });
+    connect(process,
+            &QProcess::readyReadStandardOutput,
+            this,
+            [this, process]()
             {
-                lines.append(line);
-            }
-        }
-        else if (inCommentedChaoticAurSection && trimmedLine.startsWith("#")
-                 && (trimmedLine.contains("Include") || trimmedLine.contains("Server")))
-        {
-            lines.append(line.mid(line.indexOf('#') + 1));
-            inCommentedChaoticAurSection = false;
-        }
-        else if (trimmedLine.startsWith("[") && trimmedLine != "[chaotic-aur]" && trimmedLine != "#[chaotic-aur]")
-        {
-            lines.append(line);
-            inCommentedChaoticAurSection = false;
-        }
-        else
-        {
-            lines.append(line);
-        }
-    }
-    file.close();
+                if (m_operation && m_operation->process == process)
+                {
+                    onPacmanOutput();
+                }
+            });
+    connect(process,
+            &QProcess::finished,
+            this,
+            [this, process](int exitCode, QProcess::ExitStatus exitStatus)
+            {
+                if (m_operation && m_operation->process == process)
+                {
+                    onPacmanFinished(exitCode, exitStatus);
+                }
+            });
+    connect(process,
+            &QProcess::errorOccurred,
+            this,
+            [this, process](QProcess::ProcessError error)
+            {
+                if (m_operation && m_operation->process == process)
+                {
+                    onPacmanError(error);
+                }
+            });
 
-    if (!chaoticAurSectionExists)
-    {
-        lines.append("");
-        lines.append("[chaotic-aur]");
-        lines.append("Include = /etc/pacman.d/chaotic-mirrorlist");
-    }
+    spdlog::info("running {} {}", m_config.pacman.toStdString(), arguments.join(' ').toStdString());
+    process->start();
+}
 
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate))
-    {
-        return false;
-    }
-    QTextStream out(&file);
+void HelperService::onPacmanOutput()
+{
+    const QStringList lines = m_operation->output.feed(m_operation->process->readAllStandardOutput());
     for (const QString& line : lines)
     {
-        out << line << "\n";
+        sendOutputSignal(line);
     }
+}
+
+void HelperService::onPacmanFinished(int exitCode, QProcess::ExitStatus exitStatus)
+{
+    onPacmanOutput();
+    for (const QString& line : m_operation->output.finish())
+    {
+        sendOutputSignal(line);
+    }
+
+    if (m_operation->cancelled)
+    {
+        m_operation->output.addLine(cancelledText());
+        finishOperation(false);
+        return;
+    }
+    if (exitStatus != QProcess::NormalExit || exitCode != 0)
+    {
+        m_operation->output.addLine(exitStatus == QProcess::NormalExit
+                                        ? QStringLiteral("pacman exited with code %1").arg(exitCode)
+                                        : QStringLiteral("pacman crashed"));
+        finishOperation(false);
+        return;
+    }
+    const std::function<bool()> onSuccess = m_operation->onSuccess;
+    finishOperation(onSuccess ? onSuccess() : true);
+}
+
+void HelperService::onPacmanError(QProcess::ProcessError error)
+{
+    // Other errors are followed by finished(); FailedToStart is not.
+    if (error == QProcess::FailedToStart)
+    {
+        m_operation->output.addLine(
+            QStringLiteral("cannot start %1: %2").arg(m_config.pacman, m_operation->process->errorString()));
+        finishOperation(false);
+    }
+}
+
+void HelperService::onStagingDone(bool asDeps)
+{
+    const Staging::Result result = m_operation->staging->result();
+    m_operation->staging = nullptr;
+    m_operation->stagingDirectory = result.directory;
+    m_operation->packageFiles.clear();
+
+    if (m_operation->cancelled)
+    {
+        m_operation->output.addLine(cancelledText());
+        finishOperation(false);
+        return;
+    }
+    if (!result.ok)
+    {
+        sendOutput(result.error);
+        finishOperation(false);
+        return;
+    }
+    startPacman(HelperCommands::installFiles(result.files, asDeps));
+}
+
+// ---------------------------------------------------------------------------
+// pacman.conf
+// ---------------------------------------------------------------------------
+
+bool HelperService::rewritePacmanConf(const QString& repository, bool enabled)
+{
+    const QString& path = m_config.pacmanConf;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+    {
+        sendOutput(QStringLiteral("cannot read %1: %2").arg(path, file.errorString()));
+        return false;
+    }
+    const QString contents = QString::fromUtf8(file.readAll());
+    file.close();
+
+    const QString updated = PacmanConfEdit::setRepositoryEnabled(
+        contents, repository, enabled, HelperCommands::defaultInclude(repository));
+    const bool nowEnabled = repository == QLatin1String("multilib") ? PacmanConf::isMultilibEnabled(updated)
+                                                                    : PacmanConf::isChaoticAurEnabled(updated);
+    if (nowEnabled != enabled)
+    {
+        sendOutput(QStringLiteral("cannot change [%1] in %2: unexpected file layout").arg(repository, path));
+        return false;
+    }
+    if (updated == contents)
+    {
+        sendOutput(QStringLiteral("[%1] is already %2").arg(repository, enabled ? "enabled" : "disabled"));
+        return true;
+    }
+
+    QString error;
+    if (!AtomicFile::replace(path, updated.toUtf8(), 0644, path + QStringLiteral(".bak"), &error))
+    {
+        sendOutput(error);
+        return false;
+    }
+    sendOutput(QStringLiteral("%1 [%2] in %3").arg(enabled ? "Enabled" : "Disabled", repository, path));
     return true;
 }
 
-bool HelperService::disableChaoticAurInPacmanConf()
+QString HelperService::dbPath() const
 {
-    QFile file("/etc/pacman.conf");
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+    if (!m_config.dbPath.isEmpty())
     {
-        return false;
+        return m_config.dbPath;
     }
-
-    QStringList lines;
-    QTextStream in(&file);
-    bool inChaoticAurSection = false;
-
-    while (!in.atEnd())
-    {
-        QString line = in.readLine();
-        QString trimmedLine = line.trimmed();
-
-        if (trimmedLine == "[chaotic-aur]")
-        {
-            lines.append("#[chaotic-aur]");
-            inChaoticAurSection = true;
-        }
-        else if (trimmedLine == "#[chaotic-aur]")
-        {
-            lines.append(line);
-            inChaoticAurSection = false;
-        }
-        else if (inChaoticAurSection && !trimmedLine.startsWith("#")
-                 && (trimmedLine.startsWith("Include") || trimmedLine.startsWith("Server")))
-        {
-            lines.append("#" + line);
-            inChaoticAurSection = false;
-        }
-        else if (trimmedLine.startsWith("[") && trimmedLine != "[chaotic-aur]" && trimmedLine != "#[chaotic-aur]")
-        {
-            lines.append(line);
-            inChaoticAurSection = false;
-        }
-        else
-        {
-            lines.append(line);
-        }
-    }
-    file.close();
-
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate))
-    {
-        return false;
-    }
-    QTextStream out(&file);
-    for (const QString& line : lines)
-    {
-        out << line << "\n";
-    }
-    return true;
+    QFile file(m_config.pacmanConf);
+    return PacmanConfEdit::dbPath(file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString());
 }
 
-bool HelperService::EnableMultilib()
+// ---------------------------------------------------------------------------
+// Signals and lifetime
+// ---------------------------------------------------------------------------
+
+void HelperService::sendOutput(const QString& line)
 {
-    if (!checkAuthorization("org.arkalinuxgui.explorer.configure-repositories"))
-    {
-        return false;
-    }
-    return enableMultilibInPacmanConf();
+    m_operation->output.addLine(line);
+    sendOutputSignal(line);
 }
 
-bool HelperService::DisableMultilib()
+void HelperService::sendOutputSignal(const QString& line)
 {
-    if (!checkAuthorization("org.arkalinuxgui.explorer.configure-repositories"))
-    {
-        return false;
-    }
-    return disableMultilibInPacmanConf();
+    // A targeted signal: the bus delivers it to the operation's owner only,
+    // so other local users never see what is being installed.
+    QDBusMessage signal = QDBusMessage::createTargetedSignal(m_operation->owner,
+                                                             QString::fromLatin1(HelperDBus::objectPath),
+                                                             QString::fromLatin1(HelperDBus::interfaceName),
+                                                             QStringLiteral("OperationOutput"));
+    signal << m_operation->id << line;
+    m_bus.send(signal);
 }
 
-bool HelperService::EnableChaoticAur()
+void HelperService::finishOperation(bool success, const QString& message)
 {
-    if (!checkAuthorization("org.arkalinuxgui.explorer.configure-repositories"))
+    const QString text = !message.isEmpty() ? message : success ? QString() : m_operation->output.tail();
+    spdlog::info("operation {} finished: {}", m_operation->id.toStdString(), success ? "success" : "failure");
+
+    QDBusMessage signal = QDBusMessage::createTargetedSignal(m_operation->owner,
+                                                             QString::fromLatin1(HelperDBus::objectPath),
+                                                             QString::fromLatin1(HelperDBus::interfaceName),
+                                                             QStringLiteral("OperationFinished"));
+    signal << m_operation->id << success << text;
+    m_bus.send(signal);
+
+    if (m_operation->process)
     {
-        return false;
+        m_operation->process->deleteLater();
     }
-    return enableChaoticAurInPacmanConf();
+    Staging::removeDirectory(m_operation->stagingDirectory);
+    m_operation.reset();
+    updateIdleTimer();
 }
 
-bool HelperService::DisableChaoticAur()
+void HelperService::updateIdleTimer()
 {
-    if (!checkAuthorization("org.arkalinuxgui.explorer.configure-repositories"))
+    if (!m_operation && m_pendingAuthorizations == 0)
     {
-        return false;
-    }
-    return disableChaoticAurInPacmanConf();
-}
-
-// ==========================================
-// Process Callbacks
-// ==========================================
-
-void HelperService::onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus)
-{
-    if (exitStatus == QProcess::NormalExit && exitCode == 0)
-    {
-        emit OperationFinished(true, "Operation completed successfully");
+        m_idleTimer->start();
     }
     else
     {
-        QString error = m_process->readAllStandardError();
-        emit OperationFinished(false, QString("Operation failed (exit %1): %2").arg(exitCode).arg(error));
-    }
-
-    // Explicitly send delayed reply for the DBus method call if we need to
-    // Since we stream continuously and manage our own signals, we might just let the caller
-    // rely on signals and not wait on the method reply, but returning valid is good practice.
-}
-
-void HelperService::onProcessError(QProcess::ProcessError)
-{
-    emit OperationFinished(false, QString("Process error: %1").arg(m_process->errorString()));
-}
-
-void HelperService::onProcessOutput()
-{
-    QString output = m_process->readAll();
-    if (!output.isEmpty())
-    {
-        emit OperationOutput(output);
+        m_idleTimer->stop();
     }
 }
