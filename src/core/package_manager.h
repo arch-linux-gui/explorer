@@ -2,6 +2,7 @@
 #define PACKAGE_MANAGER_H
 
 #include "output_tail.h"
+#include "package_commands.h"
 #include <QObject>
 #include <QProcess>
 #include <QString>
@@ -38,7 +39,11 @@ public:
     PackageManager& operator=(PackageManager&&) = delete;
 
     void installPackage(const QString& packageName, const QString& repository = QString());
-    void uninstallPackage(const QString& packageName, const QString& repository = QString());
+    // RemoveMode::Force skips dependency checks (pacman -Rdd); the GUI offers
+    // it only as a separately confirmed action.
+    void uninstallPackage(const QString& packageName,
+                          const QString& repository = QString(),
+                          PackageCommands::RemoveMode mode = PackageCommands::RemoveMode::Normal);
     void updatePackage(const QString& packageName, const QString& repository = QString());
     void updateAllPackages();
     void cancelRunningOperation();

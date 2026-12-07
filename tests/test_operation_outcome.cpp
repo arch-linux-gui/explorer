@@ -65,3 +65,34 @@ TEST_CASE("operationOutcomeMessage includes exit code and output for failures", 
     CHECK(message.endsWith("error: failed to init transaction"));
     CHECK(operationOutcomeMessage(OperationOutcome::Failed, exit, "  ") == "Operation failed (exit code 1).");
 }
+
+TEST_CASE("operationFailureHint explains a remove that would break dependencies", "[operation_outcome]")
+{
+    const QString output = "checking dependencies...\n"
+                           "error: failed to prepare transaction (could not satisfy dependencies)\n"
+                           ":: removing qt6-base breaks dependency 'qt6-base' required by explorer";
+    const QString hint = operationFailureHint(output);
+    CHECK(hint.contains("depend on this package"));
+    CHECK(hint.contains("Force remove"));
+
+    const QString message = operationOutcomeMessage(OperationOutcome::Failed, pkexecExit(1), output);
+    CHECK(message.contains(hint));
+    CHECK(message.endsWith("required by explorer"));
+}
+
+TEST_CASE("operationFailureHint recognises a locked database and missing targets", "[operation_outcome]")
+{
+    CHECK(operationFailureHint("error: failed to init transaction (unable to lock database)").contains("running"));
+    CHECK(operationFailureHint("error: target not found: foo").contains("not found"));
+    CHECK(operationFailureHint("error: failed to prepare transaction (could not satisfy dependencies)\n"
+                               ":: unable to satisfy dependency 'libfoo.so=2' required by bar")
+              .contains("upgrade the whole system"));
+    CHECK(operationFailureHint("error: something else").isEmpty());
+
+    // An upgrade that breaks a dependency is not a remove: no force-remove advice.
+    const QString installHint
+        = operationFailureHint("error: failed to prepare transaction (could not satisfy dependencies)\n"
+                               ":: installing foo (2-1) breaks dependency 'foo=1' required by bar");
+    CHECK_FALSE(installHint.contains("Force remove"));
+    CHECK(installHint.contains("upgrade the whole system"));
+}

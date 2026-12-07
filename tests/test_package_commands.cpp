@@ -54,9 +54,13 @@ TEST_CASE("PackageCommands::isValidPackageName rejects option and shell injectio
 TEST_CASE("PackageCommands never go through a shell", "[package_commands]")
 {
     const QList<PackageCommands::Command> commands = {
-        PackageCommands::install("firefox", false), PackageCommands::install("yay-bin", true),
-        PackageCommands::uninstall("firefox"),      PackageCommands::upgradeAll(false),
-        PackageCommands::upgradeAll(true),          PackageCommands::interruptAsRoot(1234),
+        PackageCommands::install("firefox", false),
+        PackageCommands::install("yay-bin", true),
+        PackageCommands::uninstall("firefox"),
+        PackageCommands::uninstall("firefox", PackageCommands::RemoveMode::Force),
+        PackageCommands::upgradeAll(false),
+        PackageCommands::upgradeAll(true),
+        PackageCommands::interruptAsRoot(1234),
     };
 
     for (const auto& command : commands)
@@ -72,7 +76,8 @@ TEST_CASE("PackageCommands put the target after an end-of-options marker", "[pac
 {
     for (const auto& command : { PackageCommands::install("firefox", false),
                                  PackageCommands::install("yay-bin", true),
-                                 PackageCommands::uninstall("firefox") })
+                                 PackageCommands::uninstall("firefox"),
+                                 PackageCommands::uninstall("firefox", PackageCommands::RemoveMode::Force) })
     {
         REQUIRE(command.arguments.size() >= 2);
         CHECK(command.arguments.at(command.arguments.size() - 2) == "--");
@@ -116,4 +121,19 @@ TEST_CASE("PackageCommands interruptAsRoot sends SIGINT to one PID", "[package_c
     CHECK(command.arguments == QStringList { "kill", "-s", "INT", "--", "4242" });
     CHECK_FALSE(command.arguments.contains("KILL"));
     CHECK_FALSE(command.arguments.contains("-9"));
+}
+
+TEST_CASE("PackageCommands uninstall keeps dependency checks by default", "[package_commands]")
+{
+    const auto command = PackageCommands::uninstall("firefox");
+    CHECK(command.program == "pkexec");
+    CHECK(command.arguments == QStringList { "pacman", "-Rs", "--noconfirm", "--", "firefox" });
+    CHECK(PackageCommands::uninstall("firefox", PackageCommands::RemoveMode::Normal).arguments == command.arguments);
+}
+
+TEST_CASE("PackageCommands force uninstall skips dependency checks only when asked", "[package_commands]")
+{
+    const auto command = PackageCommands::uninstall("firefox", PackageCommands::RemoveMode::Force);
+    CHECK(command.program == "pkexec");
+    CHECK(command.arguments == QStringList { "pacman", "-Rdd", "--noconfirm", "--", "firefox" });
 }

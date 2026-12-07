@@ -28,8 +28,12 @@ struct OperationExit
 
 [[nodiscard]] OperationOutcome classifyOperationExit(const OperationExit& exit);
 
+// A short explanation of a well-known pacman failure found in the output
+// (dependency would break, database locked, ...), or an empty string.
+[[nodiscard]] QString operationFailureHint(const QString& output);
+
 // User-visible completion message. outputTail is the last lines of the
-// process output; it is appended for failures.
+// process output; it is appended for failures, after any failure hint.
 [[nodiscard]] QString
 operationOutcomeMessage(OperationOutcome outcome, const OperationExit& exit, const QString& outputTail);
 

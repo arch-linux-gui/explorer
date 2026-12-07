@@ -1,6 +1,7 @@
 #include "operation_outcome.h"
 
 #include <QCoreApplication>
+#include <QRegularExpression>
 
 namespace
 {
@@ -20,6 +21,33 @@ QString withOutput(const QString& message, const QString& outputTail)
 }
 
 }  // namespace
+
+QString operationFailureHint(const QString& output)
+{
+    // pacman -R: ":: removing foo breaks dependency 'foo' required by bar"
+    static const QRegularExpression removeBreaksDependency(QStringLiteral("removing \\S+ breaks dependency"));
+    if (removeBreaksDependency.match(output).hasMatch())
+    {
+        return tr("Other installed packages depend on this package (listed below), so nothing was removed. "
+                  "Remove those packages first, or choose \"Force remove\" when uninstalling if you are sure.");
+    }
+    if (output.contains(QLatin1String("unable to lock database")))
+    {
+        return tr("Another package manager (pacman, an AUR helper or an update tool) is running. Wait for it to "
+                  "finish and try again. If none is running, remove the stale lock in Settings.");
+    }
+    if (output.contains(QLatin1String("could not satisfy dependencies")))
+    {
+        return tr("Some dependencies could not be satisfied. The package databases may be out of date: "
+                  "upgrade the whole system first, then try again.");
+    }
+    if (output.contains(QLatin1String("target not found")))
+    {
+        return tr("The package was not found in the enabled repositories. Upgrade the whole system to refresh "
+                  "the package databases, then try again.");
+    }
+    return QString();
+}
 
 OperationOutcome classifyOperationExit(const OperationExit& exit)
 {
@@ -69,5 +97,11 @@ QString operationOutcomeMessage(OperationOutcome outcome, const OperationExit& e
     case OperationOutcome::Failed:
         break;
     }
-    return withOutput(tr("Operation failed (exit code %1).").arg(exit.exitCode), outputTail);
+    QString message = tr("Operation failed (exit code %1).").arg(exit.exitCode);
+    const QString hint = operationFailureHint(outputTail);
+    if (!hint.isEmpty())
+    {
+        message += QStringLiteral("\n\n") + hint;
+    }
+    return withOutput(message, outputTail);
 }

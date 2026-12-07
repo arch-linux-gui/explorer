@@ -96,7 +96,9 @@ void PackageManager::installPackage(const QString& packageName, const QString& r
     executeCommand(command.program, command.arguments);
 }
 
-void PackageManager::uninstallPackage(const QString& packageName, const QString& repository)
+void PackageManager::uninstallPackage(const QString& packageName,
+                                      const QString& repository,
+                                      PackageCommands::RemoveMode mode)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
 
@@ -106,14 +108,16 @@ void PackageManager::uninstallPackage(const QString& packageName, const QString&
         return;
     }
 
-    spdlog::info(
-        "{}",
-        (QString("Uninstalling package: %1 from %2").arg(packageName, repository.isEmpty() ? "default" : repository))
-            .toStdString());
+    spdlog::info("{}",
+                 (QString("Uninstalling package: %1 from %2%3")
+                      .arg(packageName,
+                           repository.isEmpty() ? "default" : repository,
+                           mode == PackageCommands::RemoveMode::Force ? " (force, skipping dependency checks)" : ""))
+                     .toStdString());
     emit operationStarted(QString("Uninstalling %1...").arg(packageName));
 
     // Uninstall always needs root (even for AUR packages, they're in the system db once installed)
-    const auto command = PackageCommands::uninstall(packageName);
+    const auto command = PackageCommands::uninstall(packageName, mode);
     executeCommand(command.program, command.arguments);
 }
 

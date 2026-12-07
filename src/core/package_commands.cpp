@@ -35,11 +35,10 @@ Command install(const QString& packageName, bool useAurHelper)
     return { "pkexec", { "pacman", "-S", "--noconfirm", "--", packageName } };
 }
 
-Command uninstall(const QString& packageName)
+Command uninstall(const QString& packageName, RemoveMode mode)
 {
-    // -Rdd (skip dependency checks) is the existing behaviour; replacing it is
-    // tracked separately in PLAN.md 0.4.2.
-    return { "pkexec", { "pacman", "-Rdd", "--noconfirm", "--", packageName } };
+    const QString removeFlags = (mode == RemoveMode::Force) ? QStringLiteral("-Rdd") : QStringLiteral("-Rs");
+    return { "pkexec", { "pacman", removeFlags, "--noconfirm", "--", packageName } };
 }
 
 Command upgradeAll(bool useAurHelper)

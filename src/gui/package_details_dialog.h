@@ -33,6 +33,7 @@ private:
     QString findDesktopFile() const;
     bool verifyDesktopFile(const QString& desktopFilePath, const QStringList& nameVariants) const;
     void launchApplication();
+    [[nodiscard]] bool confirmForceRemove();
 
     PackageInfo m_info;
     bool m_isInstalled = false;

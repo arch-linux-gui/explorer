@@ -456,25 +456,63 @@ void PackageDetailsDialog::onInstall()
 
 void PackageDetailsDialog::onUninstall()
 {
-    auto reply = QMessageBox::question(this,
-                                       "Uninstall Package",
-                                       QString("Are you sure you want to uninstall %1?\n\n"
-                                               "This will remove the package and skip dependency checks.")
-                                           .arg(m_info.name),
-                                       QMessageBox::Yes | QMessageBox::No);
+    QMessageBox confirm(this);
+    confirm.setIcon(QMessageBox::Question);
+    confirm.setWindowTitle(tr("Uninstall Package"));
+    confirm.setTextFormat(Qt::PlainText);
+    confirm.setText(tr("Are you sure you want to uninstall %1?").arg(m_info.name));
+    confirm.setInformativeText(tr("This also removes dependencies that no other package needs. If other installed "
+                                  "packages depend on %1, nothing is removed.")
+                                   .arg(m_info.name));
+    auto* uninstallButton = confirm.addButton(tr("Uninstall"), QMessageBox::AcceptRole);
+    // Secondary, clearly labelled, and confirmed again below.
+    auto* forceButton = confirm.addButton(tr("Force remove (skip dependency checks)..."), QMessageBox::DestructiveRole);
+    confirm.addButton(QMessageBox::Cancel);
+    confirm.setDefaultButton(uninstallButton);
+    confirm.exec();
 
-    if (reply == QMessageBox::Yes)
+    auto mode = PackageCommands::RemoveMode::Normal;
+    if (confirm.clickedButton() == forceButton)
     {
-        spdlog::info("{}", (QString("Uninstalling package: %1").arg(m_info.name)).toStdString());
-
-        // Disable buttons during operation
-        m_installButton->setEnabled(false);
-        m_uninstallButton->setEnabled(false);
-        m_launchButton->setEnabled(false);
-        m_closeButton->setEnabled(false);
-
-        PackageManager::instance().uninstallPackage(m_info.name, m_info.repository);
+        if (!confirmForceRemove())
+        {
+            return;
+        }
+        mode = PackageCommands::RemoveMode::Force;
     }
+    else if (confirm.clickedButton() != uninstallButton)
+    {
+        return;
+    }
+
+    spdlog::info("{}", (QString("Uninstalling package: %1").arg(m_info.name)).toStdString());
+
+    // Disable buttons during operation
+    m_installButton->setEnabled(false);
+    m_uninstallButton->setEnabled(false);
+    m_launchButton->setEnabled(false);
+    m_closeButton->setEnabled(false);
+
+    PackageManager::instance().uninstallPackage(m_info.name, m_info.repository, mode);
+}
+
+bool PackageDetailsDialog::confirmForceRemove()
+{
+    QMessageBox warning(this);
+    warning.setIcon(QMessageBox::Warning);
+    warning.setWindowTitle(tr("Force Remove Package"));
+    warning.setTextFormat(Qt::PlainText);
+    warning.setText(tr("Force remove %1 without checking dependencies?").arg(m_info.name));
+    warning.setInformativeText(
+        tr("This runs \"pacman -Rdd\". Packages that depend on %1 stay installed but may stop working, "
+           "and the system may fail to boot if %1 is essential.\n\nOnly continue if you know why the normal "
+           "uninstall refused.")
+            .arg(m_info.name));
+    auto* forceButton = warning.addButton(tr("Force Remove"), QMessageBox::DestructiveRole);
+    warning.addButton(QMessageBox::Cancel);
+    warning.setDefaultButton(QMessageBox::Cancel);
+    warning.exec();
+    return warning.clickedButton() == forceButton;
 }
 
 void PackageDetailsDialog::showProgress(const QString& message)
