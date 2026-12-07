@@ -173,6 +173,8 @@ void UpdatesWidget::setupUi()
 
     // Status label
     m_statusLabel->setAlignment(Qt::AlignCenter);
+    m_statusLabel->setTextFormat(Qt::PlainText);  // may carry AUR error text
+    m_statusLabel->setWordWrap(true);
     m_statusLabel->setText("Click 'Check for Updates' to scan for available updates");
     mainLayout->addWidget(m_statusLabel);
 
