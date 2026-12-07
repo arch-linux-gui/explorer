@@ -1,7 +1,6 @@
 #include "pacman_conf.h"
-#include "../utils/logging.h"
 
-#include <QProcess>
+#include <QStringList>
 
 namespace PacmanConf
 {
@@ -76,42 +75,6 @@ bool isChaoticAurEnabled(const QString& contents)
     }
 
     return false;
-}
-
-bool writeSystemConfig(const QStringList& lines)
-{
-    QByteArray contents;
-    for (const QString& line : lines)
-    {
-        contents += line.toUtf8();
-        contents += '\n';
-    }
-
-    QProcess process;
-    process.start("pkexec",
-                  { "install", "-m", "644", "-o", "root", "-g", "root", "--", "/dev/stdin", "/etc/pacman.conf" });
-    if (!process.waitForStarted())
-    {
-        spdlog::error("{}", QString("Failed to start pkexec: %1").arg(process.errorString()).toStdString());
-        return false;
-    }
-
-    process.write(contents);
-    process.closeWriteChannel();
-
-    // No timeout: the user may take a while to answer the polkit dialog, and
-    // a timeout would kill pkexec mid-copy when `process` goes out of scope.
-    if (!process.waitForFinished(-1) || process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
-    {
-        spdlog::error("{}",
-                      QString("Failed to write /etc/pacman.conf (exit code %1): %2")
-                          .arg(process.exitCode())
-                          .arg(QString::fromUtf8(process.readAllStandardError()).trimmed())
-                          .toStdString());
-        return false;
-    }
-
-    return true;
 }
 
 }  // namespace PacmanConf

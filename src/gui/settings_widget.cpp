@@ -1,24 +1,53 @@
 #include "settings_widget.h"
+#include "../core/alpm_config.h"
 #include "../core/alpm_wrapper.h"
+#include "../core/operation_outcome.h"
 #include "../core/package_manager.h"
 #include "../core/pacman_conf.h"
 #include "../utils/logging.h"
 #include <QFile>
 #include <QHBoxLayout>
 #include <QMessageBox>
-#include <QProcess>
 #include <QScrollArea>
 #include <QStyle>
 #include <QTextStream>
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include <utility>
+
+namespace
+{
+
+// pacman's lock file, from DBPath in /etc/pacman.conf (read unprivileged).
+QString pacmanLockPath()
+{
+    QFile file(QStringLiteral("/etc/pacman.conf"));
+    const QString contents
+        = file.open(QIODevice::ReadOnly | QIODevice::Text) ? QString::fromUtf8(file.readAll()) : QString();
+    QString dbPath = parseAlpmConfig(contents).dbPath;
+    if (!dbPath.endsWith(QLatin1Char('/')))
+    {
+        dbPath += QLatin1Char('/');
+    }
+    return dbPath + QStringLiteral("db.lck");
+}
+
+}  // namespace
+
 SettingsWidget::SettingsWidget(QWidget* parent)
     : QWidget(parent)
+    , m_helper(new HelperClient(this))
 {
 
     setupUi();
     loadCurrentSettings();
+
+    connect(m_helper, &HelperClient::operationStarted, this, &SettingsWidget::onHelperOperationStarted);
+    connect(m_helper, &HelperClient::operationOutput, this, &SettingsWidget::onHelperOperationOutput);
+    connect(m_helper, &HelperClient::operationFinished, this, &SettingsWidget::onHelperOperationFinished);
+    connect(m_helper, &HelperClient::requestFailed, this, &SettingsWidget::onHelperRequestFailed);
+    connect(m_helper, &HelperClient::staleLockChecked, this, &SettingsWidget::onStaleLockChecked);
 
     // Results of a system upgrade started from this page.
     connect(&PackageManager::instance(),
@@ -123,7 +152,8 @@ void SettingsWidget::createRepositorySettings()
     m_chaoticAurCheckbox = new QCheckBox("Chaotic-AUR - Pre-built AUR packages", this);
     m_chaoticAurCheckbox->setToolTip("Enable chaotic-aur repository for pre-built AUR packages.\n"
                                      "This modifies /etc/pacman.conf and requires administrator privileges.\n"
-                                     "Note: chaotic-keyring and chaotic-mirrorlist must be installed first.");
+                                     "chaotic-keyring and chaotic-mirrorlist are installed from the ALG repository "
+                                     "first, if needed.");
     connect(m_chaoticAurCheckbox, &QCheckBox::checkStateChanged, this, &SettingsWidget::onSettingsChanged);
     repoLayout->addWidget(m_chaoticAurCheckbox);
 
@@ -157,7 +187,7 @@ void SettingsWidget::createChaoticAurSettings()
 
     // Description
     auto* descLabel = new QLabel("Chaotic-AUR provides pre-built AUR packages, making installation faster and easier.\n"
-                                 "Setup requires installing the keyring and mirrorlist packages.",
+                                 "Setup installs the keyring and mirrorlist packages and enables the repository.",
                                  this);
     descLabel->setWordWrap(true);
     descLabel->setProperty("class", "settings-description");
@@ -174,7 +204,7 @@ void SettingsWidget::createChaoticAurSettings()
 
     m_setupChaoticButton = new QPushButton("Setup Chaotic-AUR", this);
     m_setupChaoticButton->setMinimumWidth(150);
-    m_setupChaoticButton->setToolTip("Install chaotic-keyring and chaotic-mirrorlist packages.\n"
+    m_setupChaoticButton->setToolTip("Install chaotic-keyring and chaotic-mirrorlist and enable the repository.\n"
                                      "This will enable access to pre-built AUR packages.");
     connect(m_setupChaoticButton, &QPushButton::clicked, this, &SettingsWidget::onSetupChaoticClicked);
     setupLayout->addWidget(m_setupChaoticButton);
@@ -182,8 +212,10 @@ void SettingsWidget::createChaoticAurSettings()
     chaoticLayout->addLayout(setupLayout);
 
     // Setup info
-    auto* setupInfoLabel = new QLabel(
-        "This will install chaotic-keyring and chaotic-mirrorlist from the official Chaotic-AUR repository.", this);
+    auto* setupInfoLabel
+        = new QLabel("This will install chaotic-keyring and chaotic-mirrorlist from the ALG repository and enable "
+                     "[chaotic-aur] in /etc/pacman.conf.",
+                     this);
     setupInfoLabel->setWordWrap(true);
     setupInfoLabel->setProperty("class", "settings-help-text");
     chaoticLayout->addWidget(setupInfoLabel);
@@ -202,8 +234,7 @@ void SettingsWidget::createChaoticAurSettings()
 
     m_removeChaoticButton = new QPushButton("Remove Chaotic-AUR", this);
     m_removeChaoticButton->setMinimumWidth(150);
-    m_removeChaoticButton->setToolTip("Remove chaotic-keyring and chaotic-mirrorlist packages.\n"
-                                      "You may need to manually remove the repository from /etc/pacman.conf");
+    m_removeChaoticButton->setToolTip("Disable the repository and remove chaotic-keyring and chaotic-mirrorlist.");
     connect(m_removeChaoticButton, &QPushButton::clicked, this, &SettingsWidget::onRemoveChaoticClicked);
     removeLayout->addWidget(m_removeChaoticButton);
 
@@ -211,8 +242,8 @@ void SettingsWidget::createChaoticAurSettings()
 
     // Remove info
     auto* removeInfoLabel
-        = new QLabel("This will remove the Chaotic-AUR packages. You need to uncheck the Chaotic-AUR option above or "
-                     "manually edit /etc/pacman.conf to remove the repository configuration.",
+        = new QLabel("This will disable the Chaotic-AUR repository and remove its keyring and mirrorlist packages. "
+                     "Packages installed from it stay installed.",
                      this);
     removeInfoLabel->setWordWrap(true);
     removeInfoLabel->setProperty("class", "settings-help-text");
@@ -243,8 +274,8 @@ void SettingsWidget::createMaintenanceSettings()
 
     m_removeLockButton = new QPushButton("Remove Lock File", this);
     m_removeLockButton->setMinimumWidth(150);
-    m_removeLockButton->setToolTip("Remove /var/lib/pacman/db.lck if pacman is stuck.\n"
-                                   "Only use this if you're sure no other pacman process is running.");
+    m_removeLockButton->setToolTip(tr("Remove pacman's database lock (db.lck) left behind by an interrupted "
+                                      "pacman.\nIt is removed only if no pacman process is running."));
     connect(m_removeLockButton, &QPushButton::clicked, this, &SettingsWidget::onRemoveLockClicked);
     lockFileLayout->addWidget(m_removeLockButton);
 
@@ -252,8 +283,8 @@ void SettingsWidget::createMaintenanceSettings()
 
     // Lock file info
     auto* lockInfoLabel
-        = new QLabel("If pacman was interrupted, it may leave a lock file that prevents other operations.\n"
-                     "Remove it only if you're certain no package manager is currently running.",
+        = new QLabel(tr("If pacman was interrupted, it may leave a lock file that prevents other operations.\n"
+                        "Explorer removes it only if no pacman process is running."),
                      this);
     lockInfoLabel->setWordWrap(true);
     lockInfoLabel->setProperty("class", "settings-help-text");
@@ -378,244 +409,6 @@ bool SettingsWidget::isChaoticAurEnabledInPacmanConf() const
     return PacmanConf::isChaoticAurEnabled(contents);
 }
 
-bool SettingsWidget::enableMultilibInPacmanConf()
-{
-    QFile file("/etc/pacman.conf");
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
-    {
-        spdlog::error("Failed to open /etc/pacman.conf for reading");
-        return false;
-    }
-
-    QStringList lines;
-    QTextStream in(&file);
-    bool multilibSectionFound = false;
-
-    while (!in.atEnd())
-    {
-        QString line = in.readLine();
-
-        // Check if this is a commented [multilib] section
-        if (line.trimmed() == "#[multilib]")
-        {
-            lines.append("[multilib]");
-            multilibSectionFound = true;
-        }
-        // Check if the Include line in multilib section is commented
-        else if (multilibSectionFound && line.trimmed().startsWith("#Include") && line.contains("mirrorlist"))
-        {
-            lines.append(line.mid(1));  // Remove the # comment character
-            multilibSectionFound = false;  // Reset flag after processing
-        }
-        else
-        {
-            lines.append(line);
-        }
-    }
-    file.close();
-
-    // Write back with elevated privileges (piped to pkexec, no temp file)
-    if (!PacmanConf::writeSystemConfig(lines))
-    {
-        spdlog::error("Failed to update pacman.conf with elevated privileges");
-        return false;
-    }
-
-    spdlog::info("Successfully enabled multilib repository");
-    return true;
-}
-
-bool SettingsWidget::disableMultilibInPacmanConf()
-{
-    QFile file("/etc/pacman.conf");
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
-    {
-        spdlog::error("Failed to open /etc/pacman.conf for reading");
-        return false;
-    }
-
-    QStringList lines;
-    QTextStream in(&file);
-    bool inMultilibSection = false;
-
-    while (!in.atEnd())
-    {
-        QString line = in.readLine();
-        QString trimmedLine = line.trimmed();
-
-        // Check if this is [multilib] section
-        if (trimmedLine == "[multilib]")
-        {
-            lines.append("#[multilib]");
-            inMultilibSection = true;
-        }
-        // Check if we're in multilib section and this is the Include line
-        else if (inMultilibSection && trimmedLine.startsWith("Include") && trimmedLine.contains("mirrorlist"))
-        {
-            lines.append("#" + line);
-            inMultilibSection = false;
-        }
-        // Check if we hit another section
-        else if (trimmedLine.startsWith("[") && trimmedLine != "[multilib]")
-        {
-            lines.append(line);
-            inMultilibSection = false;
-        }
-        else
-        {
-            lines.append(line);
-        }
-    }
-    file.close();
-
-    // Write back with elevated privileges (piped to pkexec, no temp file)
-    if (!PacmanConf::writeSystemConfig(lines))
-    {
-        spdlog::error("Failed to update pacman.conf with elevated privileges");
-        return false;
-    }
-
-    spdlog::info("Successfully disabled multilib repository");
-    return true;
-}
-
-bool SettingsWidget::enableChaoticAurInPacmanConf()
-{
-    QFile file("/etc/pacman.conf");
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
-    {
-        spdlog::error("Failed to open /etc/pacman.conf for reading");
-        return false;
-    }
-
-    QStringList lines;
-    QTextStream in(&file);
-    bool inCommentedChaoticAurSection = false;
-    bool chaoticAurSectionExists = false;
-
-    while (!in.atEnd())
-    {
-        QString line = in.readLine();
-        QString trimmedLine = line.trimmed();
-
-        // Check if chaotic-aur section already exists (uncommented or commented)
-        if (trimmedLine == "[chaotic-aur]" || trimmedLine == "#[chaotic-aur]")
-        {
-            chaoticAurSectionExists = true;
-
-            // If it's commented, uncomment it
-            if (trimmedLine == "#[chaotic-aur]")
-            {
-                lines.append("[chaotic-aur]");
-                inCommentedChaoticAurSection = true;
-            }
-            else
-            {
-                // Already uncommented, keep as is
-                lines.append(line);
-            }
-        }
-        // Check if the Include/Server line in chaotic-aur section is commented
-        else if (inCommentedChaoticAurSection && trimmedLine.startsWith("#")
-                 && (trimmedLine.contains("Include") || trimmedLine.contains("Server")))
-        {
-            // Remove the # comment character
-            lines.append(line.mid(line.indexOf('#') + 1));
-            inCommentedChaoticAurSection = false;
-        }
-        // Check if we hit another section, reset flag
-        else if (trimmedLine.startsWith("[") && trimmedLine != "[chaotic-aur]" && trimmedLine != "#[chaotic-aur]")
-        {
-            lines.append(line);
-            inCommentedChaoticAurSection = false;
-        }
-        else
-        {
-            lines.append(line);
-        }
-    }
-    file.close();
-
-    // If chaotic-aur section doesn't exist at all, add it
-    if (!chaoticAurSectionExists)
-    {
-        lines.append("");
-        lines.append("[chaotic-aur]");
-        lines.append("Include = /etc/pacman.d/chaotic-mirrorlist");
-    }
-
-    // Write back with elevated privileges (piped to pkexec, no temp file)
-    if (!PacmanConf::writeSystemConfig(lines))
-    {
-        spdlog::error("Failed to update pacman.conf with elevated privileges");
-        return false;
-    }
-
-    spdlog::info("Successfully enabled chaotic-aur repository");
-    return true;
-}
-
-bool SettingsWidget::disableChaoticAurInPacmanConf()
-{
-    QFile file("/etc/pacman.conf");
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
-    {
-        spdlog::error("Failed to open /etc/pacman.conf for reading");
-        return false;
-    }
-
-    QStringList lines;
-    QTextStream in(&file);
-    bool inChaoticAurSection = false;
-
-    while (!in.atEnd())
-    {
-        QString line = in.readLine();
-        QString trimmedLine = line.trimmed();
-
-        // Check if this is [chaotic-aur] section (uncommented or already commented)
-        if (trimmedLine == "[chaotic-aur]")
-        {
-            lines.append("#[chaotic-aur]");
-            inChaoticAurSection = true;
-        }
-        else if (trimmedLine == "#[chaotic-aur]")
-        {
-            // Already commented, keep as is
-            lines.append(line);
-            inChaoticAurSection = false;
-        }
-        // Check if we're in chaotic-aur section and this is the Include/Server line (not already commented)
-        else if (inChaoticAurSection && !trimmedLine.startsWith("#")
-                 && (trimmedLine.startsWith("Include") || trimmedLine.startsWith("Server")))
-        {
-            lines.append("#" + line);
-            inChaoticAurSection = false;
-        }
-        // Check if we hit another section
-        else if (trimmedLine.startsWith("[") && trimmedLine != "[chaotic-aur]" && trimmedLine != "#[chaotic-aur]")
-        {
-            lines.append(line);
-            inChaoticAurSection = false;
-        }
-        else
-        {
-            lines.append(line);
-        }
-    }
-    file.close();
-
-    // Write back with elevated privileges (piped to pkexec, no temp file)
-    if (!PacmanConf::writeSystemConfig(lines))
-    {
-        spdlog::error("Failed to update pacman.conf with elevated privileges");
-        return false;
-    }
-
-    spdlog::info("Successfully disabled chaotic-aur repository");
-    return true;
-}
-
 void SettingsWidget::onSettingsChanged()
 {
     // Enable apply button when settings change
@@ -627,151 +420,117 @@ void SettingsWidget::onSettingsChanged()
 
 void SettingsWidget::onApplyClicked()
 {
-    bool currentMultilibState = m_multilibRepoCheckbox->isChecked();
-    bool currentChaoticAurState = m_chaoticAurCheckbox->isChecked();
-    bool success = true;
-    bool changesApplied = false;
+    if (isHelperBusy())
+    {
+        return;
+    }
+
+    const bool currentMultilibState = m_multilibRepoCheckbox->isChecked();
+    const bool currentChaoticAurState = m_chaoticAurCheckbox->isChecked();
+    QList<HelperStep> steps;
 
     // Handle multilib changes
     if (currentMultilibState != m_originalMultilibState)
     {
-        // Show confirmation dialog
-        QString message;
-        if (currentMultilibState)
-        {
-            message = "This will enable the multilib repository by modifying /etc/pacman.conf.\n"
-                      "You will be prompted for administrator privileges.\n\n"
-                      "After enabling, upgrade the system (pacman -Syu) to fetch the new package lists.\n\n"
-                      "Do you want to continue?";
-        }
-        else
-        {
-            message = "This will disable the multilib repository by modifying /etc/pacman.conf.\n"
-                      "You will be prompted for administrator privileges.\n\n"
-                      "Do you want to continue?";
-        }
-
-        auto reply
-            = QMessageBox::question(this, "Confirm Repository Change", message, QMessageBox::Yes | QMessageBox::No);
-
-        if (reply != QMessageBox::Yes)
+        const QString message = currentMultilibState
+            ? tr("This will enable the multilib repository in /etc/pacman.conf.\n"
+                 "You will be asked for administrator authentication.\n\n"
+                 "After enabling, upgrade the system (pacman -Syu) to fetch the new package lists.\n\n"
+                 "Do you want to continue?")
+            : tr("This will disable the multilib repository in /etc/pacman.conf.\n"
+                 "You will be asked for administrator authentication.\n\n"
+                 "Do you want to continue?");
+        if (QMessageBox::question(this, tr("Confirm Repository Change"), message, QMessageBox::Yes | QMessageBox::No)
+            != QMessageBox::Yes)
         {
             return;
         }
-
-        // Apply the change
-        if (currentMultilibState)
-        {
-            success = enableMultilibInPacmanConf();
-        }
-        else
-        {
-            success = disableMultilibInPacmanConf();
-        }
-
-        if (success)
-        {
-            m_originalMultilibState = currentMultilibState;
-            changesApplied = true;
-
-            // Emit signal to notify other widgets
-            emit multilibStatusChanged(currentMultilibState);
-        }
-        else
-        {
-            success = false;
-        }
+        steps << [this, currentMultilibState]()
+        { return m_helper->setRepositoryEnabled(QStringLiteral("multilib"), currentMultilibState); };
     }
 
     // Handle chaotic-aur changes
     if (currentChaoticAurState != m_originalChaoticAurState)
     {
-        // Show confirmation dialog
-        QString message;
-        if (currentChaoticAurState)
-        {
-            message = "This will enable the chaotic-aur repository by modifying /etc/pacman.conf.\n"
-                      "You will be prompted for administrator privileges.\n\n"
-                      "Note: Make sure chaotic-keyring and chaotic-mirrorlist are installed first.\n\n"
-                      "After enabling, upgrade the system (pacman -Syu) to fetch the new package lists.\n\n"
-                      "Do you want to continue?";
-        }
-        else
-        {
-            message = "This will disable the chaotic-aur repository by modifying /etc/pacman.conf.\n"
-                      "You will be prompted for administrator privileges.\n\n"
-                      "Do you want to continue?";
-        }
-
-        auto reply
-            = QMessageBox::question(this, "Confirm Repository Change", message, QMessageBox::Yes | QMessageBox::No);
-
-        if (reply != QMessageBox::Yes)
+        const QString message = currentChaoticAurState
+            ? tr("This will enable the chaotic-aur repository in /etc/pacman.conf.\n"
+                 "You will be asked for administrator authentication.\n\n"
+                 "chaotic-keyring and chaotic-mirrorlist are installed from the ALG repository first, if "
+                 "needed.\n\n"
+                 "After enabling, upgrade the system (pacman -Syu) to fetch the new package lists.\n\n"
+                 "Do you want to continue?")
+            : tr("This will disable the chaotic-aur repository in /etc/pacman.conf.\n"
+                 "You will be asked for administrator authentication.\n\n"
+                 "Do you want to continue?");
+        if (QMessageBox::question(this, tr("Confirm Repository Change"), message, QMessageBox::Yes | QMessageBox::No)
+            != QMessageBox::Yes)
         {
             return;
         }
-
-        // Apply the change
-        bool chaoticSuccess = false;
-        if (currentChaoticAurState)
-        {
-            chaoticSuccess = enableChaoticAurInPacmanConf();
-        }
-        else
-        {
-            chaoticSuccess = disableChaoticAurInPacmanConf();
-        }
-
-        if (chaoticSuccess)
-        {
-            m_originalChaoticAurState = currentChaoticAurState;
-            changesApplied = true;
-
-            // Emit signal to notify other widgets
-            emit chaoticAurStatusChanged(currentChaoticAurState);
-        }
-        else
-        {
-            success = false;
-        }
+        steps << [this, currentChaoticAurState]()
+        { return m_helper->setRepositoryEnabled(QStringLiteral("chaotic-aur"), currentChaoticAurState); };
     }
 
-    // Show results and offer a system upgrade if changes were applied
-    if (changesApplied && success)
+    if (steps.isEmpty())
     {
-        m_statusLabel->setText(tr("Settings applied successfully! Please upgrade the system to fetch the package "
-                                  "lists."));
-        m_statusLabel->setProperty("class", "status-msg-success");
-        m_statusLabel->style()->unpolish(m_statusLabel);
-        m_statusLabel->style()->polish(m_statusLabel);
-        m_statusLabel->show();
+        return;
+    }
+    setStatus(tr("Applying repository changes..."), "status-msg-info");
+    runHelperSteps(steps, [this](bool success, const QString& message) { onRepositoryChangeDone(success, message); });
+}
 
-        m_applyButton->setEnabled(false);
+void SettingsWidget::onRepositoryChangeDone(bool success, const QString& message)
+{
+    reloadRepositoryState();
+    if (!success)
+    {
+        setStatus(tr("Failed to apply settings."), "status-msg-error");
+        QMessageBox::warning(this, tr("Repository Change Failed"), message);
+        return;
+    }
+    setStatus(tr("Settings applied successfully! Please upgrade the system to fetch the package lists."),
+              "status-msg-success");
+    offerSystemUpgrade();
+}
 
-        // New package lists must be fetched with a full upgrade, never a
-        // bare -Sy (that would leave a partial upgrade behind).
-        auto reply = QMessageBox::question(this,
-                                           tr("Upgrade System"),
-                                           tr("Would you like to upgrade the system now?\n"
-                                              "This fetches the package lists of the enabled repositories and "
-                                              "installs all pending updates (pacman -Syu)."),
-                                           QMessageBox::Yes | QMessageBox::No);
+void SettingsWidget::reloadRepositoryState()
+{
+    const bool oldMultilib = m_originalMultilibState;
+    const bool oldChaoticAur = m_originalChaoticAurState;
 
-        // Pick up the new repository configuration either way.
+    // The helper may have applied only part of the changes: show what
+    // pacman.conf says now.
+    loadCurrentSettings();
+    onSettingsChanged();
+
+    if (m_originalMultilibState != oldMultilib)
+    {
+        emit multilibStatusChanged(m_originalMultilibState);
+    }
+    if (m_originalChaoticAurState != oldChaoticAur)
+    {
+        emit chaoticAurStatusChanged(m_originalChaoticAurState);
+    }
+    if (m_originalMultilibState != oldMultilib || m_originalChaoticAurState != oldChaoticAur)
+    {
+        // Pick up the new repository configuration.
         AlpmWrapper::instance().refreshDatabases();
-
-        if (reply == QMessageBox::Yes)
-        {
-            startSystemUpgrade();
-        }
     }
-    else if (!success)
+}
+
+void SettingsWidget::offerSystemUpgrade()
+{
+    // New package lists must be fetched with a full upgrade, never a bare
+    // -Sy (that would leave a partial upgrade behind).
+    const auto reply = QMessageBox::question(this,
+                                             tr("Upgrade System"),
+                                             tr("Would you like to upgrade the system now?\n"
+                                                "This fetches the package lists of the enabled repositories and "
+                                                "installs all pending updates (pacman -Syu)."),
+                                             QMessageBox::Yes | QMessageBox::No);
+    if (reply == QMessageBox::Yes)
     {
-        m_statusLabel->setText("Failed to apply settings. Please check permissions.");
-        m_statusLabel->setProperty("class", "status-msg-error");
-        m_statusLabel->style()->unpolish(m_statusLabel);
-        m_statusLabel->style()->polish(m_statusLabel);
-        m_statusLabel->show();
+        startSystemUpgrade();
     }
 }
 
@@ -792,268 +551,275 @@ void SettingsWidget::applySettings()
 
 void SettingsWidget::onRemoveLockClicked()
 {
-    QString lockFilePath = "/var/lib/pacman/db.lck";
-
-    // Check if lock file exists
-    QFile lockFile(lockFilePath);
-    if (!lockFile.exists())
+    if (isHelperBusy())
     {
-        QMessageBox::information(this,
-                                 "Lock File Not Found",
-                                 "The pacman lock file does not exist.\n"
-                                 "No action needed.");
         return;
     }
 
-    // Show warning dialog with checkbox
-    QMessageBox msgBox(this);
-    msgBox.setIcon(QMessageBox::Warning);
-    msgBox.setWindowTitle("Remove Pacman Lock File");
-    msgBox.setText("Are you sure you want to remove the pacman lock file?");
-    msgBox.setInformativeText("This will remove: /var/lib/pacman/db.lck\n\n"
-                              "WARNING: Only do this if you are certain that no other package manager "
-                              "(pacman, yay, paru, etc.) is currently running.\n\n"
-                              "Removing the lock file while a package operation is in progress can "
-                              "corrupt your package database!");
+    // Reading the lock's existence needs no privileges.
+    if (!QFile::exists(pacmanLockPath()))
+    {
+        QMessageBox::information(
+            this, tr("Lock File Not Found"), tr("The pacman lock file does not exist.\nNo action needed."));
+        return;
+    }
 
-    QCheckBox* confirmCheckbox = new QCheckBox("I understand the risks and confirm no package manager is running");
-    msgBox.setCheckBox(confirmCheckbox);
+    QMessageBox msgBox(this);
+    msgBox.setIcon(QMessageBox::Question);
+    msgBox.setWindowTitle(tr("Remove Pacman Lock File"));
+    msgBox.setText(tr("Remove the pacman lock file?"));
+    msgBox.setInformativeText(tr("This removes %1, which a pacman that was interrupted can leave behind.\n\n"
+                                 "The lock is removed only if no pacman process is running, so a running "
+                                 "package operation is never affected. You will be asked for administrator "
+                                 "authentication.")
+                                  .arg(pacmanLockPath()));
     msgBox.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
     msgBox.setDefaultButton(QMessageBox::No);
-
-    int ret = msgBox.exec();
-
-    if (ret == QMessageBox::Yes && confirmCheckbox->isChecked())
+    if (msgBox.exec() != QMessageBox::Yes)
     {
-        // Use pkexec to remove the lock file with elevated privileges
-        QProcess process;
-        process.start("pkexec", QStringList() << "rm" << "-f" << lockFilePath);
-        process.waitForFinished(30000);  // 30 second timeout
-
-        if (process.exitCode() == 0)
-        {
-            m_statusLabel->setText("Lock file removed successfully!");
-            m_statusLabel->setProperty("class", "status-msg-success");
-            m_statusLabel->style()->unpolish(m_statusLabel);
-            m_statusLabel->style()->polish(m_statusLabel);
-            m_statusLabel->show();
-            spdlog::info("Pacman lock file removed successfully");
-
-            QMessageBox::information(this,
-                                     "Success",
-                                     "The pacman lock file has been removed successfully.\n"
-                                     "You can now run package operations.");
-        }
-        else
-        {
-            m_statusLabel->setText("Failed to remove lock file. Check permissions.");
-            m_statusLabel->setProperty("class", "status-msg-error");
-            m_statusLabel->style()->unpolish(m_statusLabel);
-            m_statusLabel->style()->polish(m_statusLabel);
-            m_statusLabel->show();
-            spdlog::error("Failed to remove pacman lock file");
-
-            QMessageBox::critical(this,
-                                  "Error",
-                                  "Failed to remove the lock file.\n"
-                                  "You may need to run: sudo rm /var/lib/pacman/db.lck");
-        }
+        return;
     }
-    else if (ret == QMessageBox::Yes && !confirmCheckbox->isChecked())
+
+    setStatus(tr("Removing the lock file..."), "status-msg-info");
+    m_lockRequest = m_helper->removeStaleLock();
+    updateHelperButtons();
+}
+
+void SettingsWidget::onStaleLockChecked(HelperClient::RequestId request, bool removed)
+{
+    if (request != m_lockRequest)
     {
-        QMessageBox::warning(this, "Confirmation Required", "You must check the confirmation box to proceed.");
+        return;
+    }
+    m_lockRequest = 0;
+    updateHelperButtons();
+
+    if (removed)
+    {
+        spdlog::info("Pacman lock file removed");
+        setStatus(tr("Lock file removed successfully!"), "status-msg-success");
+        QMessageBox::information(
+            this, tr("Success"), tr("The pacman lock file has been removed.\nYou can now run package operations."));
+    }
+    else if (QFile::exists(pacmanLockPath()))
+    {
+        spdlog::warn("Pacman lock file kept: pacman is running");
+        setStatus(tr("The lock file is in use."), "status-msg-error");
+        QMessageBox::warning(this,
+                             tr("Pacman Is Running"),
+                             tr("The lock file was not removed because a pacman process is running and holds "
+                                "it.\nWait for it to finish (or close the program that runs it) and try "
+                                "again."));
+    }
+    else
+    {
+        setStatus(tr("The lock file is already gone."), "status-msg-success");
     }
 }
 
 void SettingsWidget::onSetupChaoticClicked()
 {
+    if (isHelperBusy())
+    {
+        return;
+    }
+    if (isChaoticAurEnabledInPacmanConf())
+    {
+        QMessageBox::information(
+            this, tr("Chaotic-AUR"), tr("The Chaotic-AUR repository is already set up and enabled."));
+        return;
+    }
+
     QMessageBox msgBox(this);
     msgBox.setIcon(QMessageBox::Question);
-    msgBox.setWindowTitle("Setup Chaotic-AUR");
-    msgBox.setText("Install Chaotic-AUR repository?");
-    msgBox.setInformativeText("This will:\n"
-                              "1. Download chaotic-keyring and chaotic-mirrorlist packages\n"
-                              "2. Install them using pacman\n"
-                              "3. Add the repository to /etc/pacman.conf\n\n"
-                              "This requires internet connection and administrator privileges.");
+    msgBox.setWindowTitle(tr("Setup Chaotic-AUR"));
+    msgBox.setText(tr("Set up the Chaotic-AUR repository?"));
+    msgBox.setInformativeText(tr("This will:\n"
+                                 "1. Install chaotic-keyring and chaotic-mirrorlist from the ALG repository\n"
+                                 "2. Enable the [chaotic-aur] repository in /etc/pacman.conf\n\n"
+                                 "This requires an internet connection and administrator authentication."));
     msgBox.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
     msgBox.setDefaultButton(QMessageBox::Yes);
-
     if (msgBox.exec() != QMessageBox::Yes)
     {
         return;
     }
 
-    m_statusLabel->setText("Setting up Chaotic-AUR repository...");
-    m_statusLabel->setProperty("class", "status-msg-info");
-    m_statusLabel->style()->unpolish(m_statusLabel);
-    m_statusLabel->style()->polish(m_statusLabel);
-    m_statusLabel->show();
-    m_setupChaoticButton->setEnabled(false);
-
-    // Use a shell script to download and install chaotic-aur packages
-    // This follows the official installation guide from aur.chaotic.cx.
-    // The script is a constant (nothing is interpolated into it). It runs as
-    // root, so it works in a fresh root-owned 0700 directory from mktemp:
-    // fixed names in the shared /tmp could be pre-created or symlinked by
-    // another local user, either redirecting root's download or swapping the
-    // package between download and `pacman -U`.
-    const QString script = "set -e; "
-                           "d=$(mktemp -d); "
-                           "trap 'rm -rf -- \"$d\"' EXIT; "
-                           "cd -- \"$d\"; "
-                           "curl -fL --proto '=https' "
-                           "-O https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-keyring.pkg.tar.zst "
-                           "-O https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-mirrorlist.pkg.tar.zst; "
-                           "pacman -U --noconfirm -- chaotic-keyring.pkg.tar.zst chaotic-mirrorlist.pkg.tar.zst";
-
-    QProcess* process = new QProcess(this);
-
-    // Capture both stdout and stderr for debugging
-    process->setProcessChannelMode(QProcess::MergedChannels);
-
-    connect(process,
-            QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-            this,
-            [this, process](int exitCode, QProcess::ExitStatus exitStatus)
-            {
-                QString output = process->readAll();
-
-                spdlog::info("{}",
-                             (QString("Chaotic-AUR setup exit code: %1, status: %2")
-                                  .arg(exitCode)
-                                  .arg(exitStatus == QProcess::NormalExit ? "Normal" : "Crashed"))
-                                 .toStdString());
-
-                if (!output.isEmpty())
-                {
-                    spdlog::debug("{}", (QString("Chaotic-AUR setup output:\n%1").arg(output)).toStdString());
-                }
-
-                process->deleteLater();
-                m_setupChaoticButton->setEnabled(true);
-
-                if (exitCode == 0 && exitStatus == QProcess::NormalExit)
-                {
-                    m_statusLabel->setText("Chaotic-AUR packages installed successfully!");
-                    m_statusLabel->setProperty("class", "status-msg-success");
-                    m_statusLabel->style()->unpolish(m_statusLabel);
-                    m_statusLabel->style()->polish(m_statusLabel);
-                    m_statusLabel->show();
-                    spdlog::info("Chaotic-AUR packages installed successfully");
-
-                    // Refresh the chaotic-aur checkbox status
-                    loadCurrentSettings();
-
-                    QMessageBox::information(this,
-                                             "Success",
-                                             "Chaotic-AUR packages installed successfully!\n\n"
-                                             "You can now enable the Chaotic-AUR repository using the checkbox above.\n"
-                                             "After enabling, upgrade the system to fetch its package list.");
-                }
-                else
-                {
-                    m_statusLabel->setText("Failed to install Chaotic-AUR packages.");
-                    m_statusLabel->setProperty("class", "status-msg-error");
-                    m_statusLabel->style()->unpolish(m_statusLabel);
-                    m_statusLabel->style()->polish(m_statusLabel);
-                    m_statusLabel->show();
-                    spdlog::error(
-                        "{}",
-                        (QString("Failed to install Chaotic-AUR packages. Exit code: %1").arg(exitCode)).toStdString());
-
-                    // Show output in error message if available
-                    QString errorDetails = "Possible reasons:\n"
-                                           "• No internet connection\n"
-                                           "• Download failed\n"
-                                           "• Installation cancelled\n"
-                                           "• User denied authentication\n\n";
-
-                    if (!output.isEmpty() && output.length() < 500)
-                    {
-                        errorDetails += "Error output:\n" + output;
-                    }
-
-                    QMessageBox::critical(this, "Error", "Failed to install Chaotic-AUR packages.\n\n" + errorDetails);
-                }
-            });
-
-    process->start("pkexec", QStringList() << "bash" << "-c" << script);
+    setStatus(tr("Setting up Chaotic-AUR repository..."), "status-msg-info");
+    runHelperSteps({ [this]() { return m_helper->setRepositoryEnabled(QStringLiteral("chaotic-aur"), true); } },
+                   [this](bool success, const QString& message)
+                   {
+                       reloadRepositoryState();
+                       if (!success)
+                       {
+                           setStatus(tr("Failed to set up Chaotic-AUR."), "status-msg-error");
+                           QMessageBox::critical(this, tr("Error"), tr("Failed to set up Chaotic-AUR.\n\n") + message);
+                           return;
+                       }
+                       spdlog::info("Chaotic-AUR set up");
+                       setStatus(tr("Chaotic-AUR set up successfully!"), "status-msg-success");
+                       offerSystemUpgrade();
+                   });
 }
 
 void SettingsWidget::onRemoveChaoticClicked()
 {
+    if (isHelperBusy())
+    {
+        return;
+    }
+
     QMessageBox msgBox(this);
     msgBox.setIcon(QMessageBox::Warning);
-    msgBox.setWindowTitle("Remove Chaotic-AUR");
-    msgBox.setText("Remove Chaotic-AUR repository?");
-    msgBox.setInformativeText("This will remove:\n"
-                              "• chaotic-keyring\n"
-                              "• chaotic-mirrorlist\n\n"
-                              "Note: You may need to manually remove the [chaotic-aur] section "
-                              "from /etc/pacman.conf to fully disable the repository.");
+    msgBox.setWindowTitle(tr("Remove Chaotic-AUR"));
+    msgBox.setText(tr("Remove the Chaotic-AUR repository?"));
+    msgBox.setInformativeText(tr("This will disable the [chaotic-aur] repository in /etc/pacman.conf and remove:\n"
+                                 "• chaotic-keyring\n"
+                                 "• chaotic-mirrorlist\n\n"
+                                 "Packages installed from Chaotic-AUR stay installed."));
     msgBox.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
     msgBox.setDefaultButton(QMessageBox::No);
-
     if (msgBox.exec() != QMessageBox::Yes)
     {
         return;
     }
 
-    m_statusLabel->setText("Removing Chaotic-AUR packages...");
-    m_statusLabel->setProperty("class", "status-msg-info");
-    m_statusLabel->style()->unpolish(m_statusLabel);
-    m_statusLabel->style()->polish(m_statusLabel);
-    m_statusLabel->show();
-    m_removeChaoticButton->setEnabled(false);
+    // The repository first: pacman.conf must not include a mirrorlist that
+    // is about to be removed.
+    QList<HelperStep> steps;
+    if (isChaoticAurEnabledInPacmanConf())
+    {
+        steps << [this]() { return m_helper->setRepositoryEnabled(QStringLiteral("chaotic-aur"), false); };
+    }
+    QStringList installed;
+    for (const QString& name : { QStringLiteral("chaotic-keyring"), QStringLiteral("chaotic-mirrorlist") })
+    {
+        if (AlpmWrapper::instance().isPackageInstalled(name))
+        {
+            installed << name;
+        }
+    }
+    if (!installed.isEmpty())
+    {
+        steps << [this, installed]() { return m_helper->remove(installed, false); };
+    }
+    if (steps.isEmpty())
+    {
+        QMessageBox::information(this, tr("Chaotic-AUR"), tr("Chaotic-AUR is not set up. Nothing to remove."));
+        return;
+    }
 
-    // Remove chaotic-keyring and chaotic-mirrorlist
-    QProcess* process = new QProcess(this);
-    connect(process,
-            QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-            this,
-            [this, process](int exitCode, QProcess::ExitStatus exitStatus)
-            {
-                process->deleteLater();
-                m_removeChaoticButton->setEnabled(true);
+    setStatus(tr("Removing Chaotic-AUR..."), "status-msg-info");
+    runHelperSteps(steps,
+                   [this](bool success, const QString& message)
+                   {
+                       reloadRepositoryState();
+                       AlpmWrapper::instance().release();
+                       AlpmWrapper::instance().initialize();
+                       if (!success)
+                       {
+                           setStatus(tr("Failed to remove Chaotic-AUR."), "status-msg-error");
+                           QMessageBox::critical(this, tr("Error"), tr("Failed to remove Chaotic-AUR.\n\n") + message);
+                           return;
+                       }
+                       spdlog::info("Chaotic-AUR removed");
+                       setStatus(tr("Chaotic-AUR removed successfully!"), "status-msg-success");
+                   });
+}
 
-                if (exitCode == 0 && exitStatus == QProcess::NormalExit)
-                {
-                    m_statusLabel->setText("Chaotic-AUR packages removed successfully!");
-                    m_statusLabel->setProperty("class", "status-msg-success");
-                    m_statusLabel->style()->unpolish(m_statusLabel);
-                    m_statusLabel->style()->polish(m_statusLabel);
-                    m_statusLabel->show();
-                    spdlog::info("Chaotic-AUR packages removed successfully");
+void SettingsWidget::runHelperSteps(const QList<HelperStep>& steps, HelperDone done)
+{
+    m_helperSteps = steps;
+    m_helperDone = std::move(done);
+    updateHelperButtons();
+    runNextHelperStep();
+}
 
-                    // Refresh the chaotic-aur checkbox status
-                    loadCurrentSettings();
+void SettingsWidget::runNextHelperStep()
+{
+    const HelperStep step = m_helperSteps.takeFirst();
+    m_helperOperationId.clear();
+    m_helperRequest = step();
+}
 
-                    QMessageBox::information(this,
-                                             "Success",
-                                             "Chaotic-AUR packages removed successfully!\n\n"
-                                             "To fully disable the repository, you may need to remove or comment out "
-                                             "the [chaotic-aur] section in /etc/pacman.conf");
-                }
-                else
-                {
-                    m_statusLabel->setText("Failed to remove Chaotic-AUR packages.");
-                    m_statusLabel->setProperty("class", "status-msg-error");
-                    m_statusLabel->style()->unpolish(m_statusLabel);
-                    m_statusLabel->style()->polish(m_statusLabel);
-                    m_statusLabel->show();
-                    spdlog::error("Failed to remove Chaotic-AUR packages");
+void SettingsWidget::finishHelperSteps(bool success, const QString& message)
+{
+    m_helperSteps.clear();
+    m_helperRequest = 0;
+    m_helperOperationId.clear();
+    const HelperDone done = std::exchange(m_helperDone, nullptr);
+    updateHelperButtons();
+    if (done)
+    {
+        done(success, message);
+    }
+}
 
-                    QMessageBox::critical(this,
-                                          "Error",
-                                          "Failed to remove Chaotic-AUR packages.\n"
-                                          "Please check the logs for details.");
-                }
-            });
+void SettingsWidget::updateHelperButtons()
+{
+    const bool busy = isHelperBusy();
+    m_setupChaoticButton->setEnabled(!busy);
+    m_removeChaoticButton->setEnabled(!busy);
+    m_removeLockButton->setEnabled(!busy);
+    m_multilibRepoCheckbox->setEnabled(!busy);
+    m_chaoticAurCheckbox->setEnabled(!busy);
+    if (busy)
+    {
+        m_applyButton->setEnabled(false);
+    }
+    else
+    {
+        m_applyButton->setEnabled((m_multilibRepoCheckbox->isChecked() != m_originalMultilibState)
+                                  || (m_chaoticAurCheckbox->isChecked() != m_originalChaoticAurState));
+    }
+}
 
-    process->start("pkexec",
-                   QStringList() << "pacman" << "-Rns" << "--noconfirm"
-                                 << "chaotic-keyring" << "chaotic-mirrorlist");
+void SettingsWidget::onHelperOperationStarted(HelperClient::RequestId request, const QString& operationId)
+{
+    if (request == m_helperRequest && m_helperDone)
+    {
+        m_helperOperationId = operationId;
+    }
+}
+
+void SettingsWidget::onHelperOperationOutput(const QString& operationId, const QString& line)
+{
+    if (operationId == m_helperOperationId)
+    {
+        spdlog::info("{}", QString("explorer-helper: %1").arg(line).toStdString());
+    }
+}
+
+void SettingsWidget::onHelperOperationFinished(const QString& operationId, bool success, const QString& message)
+{
+    if (operationId != m_helperOperationId || !m_helperDone)
+    {
+        return;
+    }
+    if (success && !m_helperSteps.isEmpty())
+    {
+        runNextHelperStep();
+        return;
+    }
+    finishHelperSteps(success, success ? QString() : helperOperationMessage(false, false, message));
+}
+
+void SettingsWidget::onHelperRequestFailed(HelperClient::RequestId request,
+                                           HelperClient::RequestError /*error*/,
+                                           const QString& message)
+{
+    if (request == m_lockRequest)
+    {
+        m_lockRequest = 0;
+        updateHelperButtons();
+        setStatus(tr("Failed to remove the lock file."), "status-msg-error");
+        QMessageBox::critical(this, tr("Error"), tr("Failed to remove the lock file.\n\n") + message);
+        return;
+    }
+    if (request == m_helperRequest && m_helperDone)
+    {
+        finishHelperSteps(false, message);
+    }
 }
 
 void SettingsWidget::onSyncReposClicked()
