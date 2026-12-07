@@ -1,27 +1,14 @@
 #include "../src/core/aur_helper.h"
+#include "test_app.h"
 
-#include <QCoreApplication>
-#include <QEventLoop>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QTimer>
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
-#include <functional>
 
 namespace
 {
-
-void ensureApp()
-{
-    if (!QCoreApplication::instance())
-    {
-        static int argc = 1;
-        static char name[] = "explorer_tests";
-        static char* argv[] = { name, nullptr };
-        new QCoreApplication(argc, argv);  // intentionally leaked: lives for the test run
-    }
-}
 
 class CannedReply : public QNetworkReply
 {
@@ -124,26 +111,11 @@ protected:
     }
 };
 
-// Runs the event loop until `done` is true or 5 s pass.
-bool waitFor(const std::function<bool()>& done)
-{
-    QEventLoop loop;
-    QTimer timeout;
-    timeout.setSingleShot(true);
-    QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
-    timeout.start(5000);
-    while (!done() && timeout.isActive())
-    {
-        loop.processEvents(QEventLoop::WaitForMoreEvents, 50);
-    }
-    return done();
-}
-
 }  // namespace
 
 TEST_CASE("AurHelper::requestInfo batches names and answers asynchronously", "[aur_client]")
 {
-    ensureApp();
+    TestApp::ensure();
     FakeAur nam;
     QStringList names;
     for (int i = 0; i < 400; ++i)
@@ -167,7 +139,7 @@ TEST_CASE("AurHelper::requestInfo batches names and answers asynchronously", "[a
                          done = true;
                      });
 
-    REQUIRE(waitFor([&] { return done; }));
+    REQUIRE(TestApp::waitFor([&] { return done; }));
     REQUIRE(nam.requestedUrls.size() > 1);  // 400 names don't fit one URL
     REQUIRE(nam.requestedUrls.size() < 10);
     REQUIRE(received.size() == 400);
@@ -175,20 +147,20 @@ TEST_CASE("AurHelper::requestInfo batches names and answers asynchronously", "[a
 
 TEST_CASE("AurHelper::requestInfo with no names still answers", "[aur_client]")
 {
-    ensureApp();
+    TestApp::ensure();
     FakeAur nam;
     AurHelper aur(&nam, nullptr);
     bool done = false;
     QObject::connect(&aur, &AurHelper::infoReceived, &aur, [&](quint64, const QVector<PackageInfo>&) { done = true; });
     aur.requestInfo({ });
     REQUIRE_FALSE(done);  // never synchronously
-    REQUIRE(waitFor([&] { return done; }));
+    REQUIRE(TestApp::waitFor([&] { return done; }));
     REQUIRE(nam.requestedUrls.isEmpty());
 }
 
 TEST_CASE("AurHelper reports RPC and network failures", "[aur_client]")
 {
-    ensureApp();
+    TestApp::ensure();
     FakeAur nam;
     AurHelper aur(&nam, nullptr);
     QString message;
@@ -201,14 +173,14 @@ TEST_CASE("AurHelper reports RPC and network failures", "[aur_client]")
     {
         nam.errorBody = R"({"type":"error","error":"Too many package results.","results":[]})";
         aur.requestInfo({ "a" });
-        REQUIRE(waitFor([&] { return !message.isEmpty(); }));
+        REQUIRE(TestApp::waitFor([&] { return !message.isEmpty(); }));
         REQUIRE(message == "Too many package results.");
     }
     SECTION("network error")
     {
         nam.fail = true;
         aur.requestInfo({ "a" });
-        REQUIRE(waitFor([&] { return !message.isEmpty(); }));
+        REQUIRE(TestApp::waitFor([&] { return !message.isEmpty(); }));
         REQUIRE(message == "Host not found");
     }
     REQUIRE_FALSE(received);
@@ -216,7 +188,7 @@ TEST_CASE("AurHelper reports RPC and network failures", "[aur_client]")
 
 TEST_CASE("AurHelper::checkUpdates uses vercmp against installed versions", "[aur_client]")
 {
-    ensureApp();
+    TestApp::ensure();
     FakeAur nam;
     nam.versions = { { "newer", "2.0-1" }, { "older", "0.9-1" }, { "epoch", "1:0.1-1" } };
     AurHelper aur(&nam, nullptr);
@@ -236,7 +208,7 @@ TEST_CASE("AurHelper::checkUpdates uses vercmp against installed versions", "[au
                                             { "epoch", "5.0-1", "", "local" },
                                             { "local-only", "1.0-1", "", "local" } });
 
-    REQUIRE(waitFor([&] { return done; }));
+    REQUIRE(TestApp::waitFor([&] { return done; }));
     REQUIRE(nam.requestedUrls.size() == 1);
     REQUIRE(updates.size() == 2);
     REQUIRE(updates[0].name == "newer");
@@ -245,7 +217,7 @@ TEST_CASE("AurHelper::checkUpdates uses vercmp against installed versions", "[au
 
 TEST_CASE("AurHelper::cancel suppresses the result", "[aur_client]")
 {
-    ensureApp();
+    TestApp::ensure();
     FakeAur nam;
     nam.versions = { { "a", "1-1" } };
     AurHelper aur(&nam, nullptr);
@@ -262,13 +234,13 @@ TEST_CASE("AurHelper::cancel suppresses the result", "[aur_client]")
                      [&](quint64 id, const QVector<PackageInfo>&) { second = id != cancelled; });
     aur.requestInfo({ "a" });
 
-    REQUIRE(waitFor([&] { return second; }));
+    REQUIRE(TestApp::waitFor([&] { return second; }));
     REQUIRE(answered == 1);  // only the second request answered
 }
 
 TEST_CASE("AurHelper::checkAurUpdates (blocking) stops on request", "[aur_client]")
 {
-    ensureApp();
+    TestApp::ensure();
     FakeAur nam;
     AurHelper aur(&nam, nullptr);
     std::stop_source stop;
