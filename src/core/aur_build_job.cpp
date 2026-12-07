@@ -32,7 +32,7 @@ AurBuildJob::AurBuildJob(const QString& pkgbase, const AurBuildJobConfig& config
 {
     if (m_config.cacheRoot.isEmpty())
     {
-        m_config.cacheRoot = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/aur");
+        m_config.cacheRoot = defaultCacheRoot();
     }
 }
 
@@ -48,6 +48,13 @@ AurBuildJob::~AurBuildJob()
             ::kill(-group, SIGKILL);
         }
     }
+}
+
+QString AurBuildJob::defaultCacheRoot()
+{
+    // Not CacheLocation: it includes the organization name ("Arch Linux
+    // GUI"), and some PKGBUILDs break on spaces in their build path.
+    return QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + QStringLiteral("/explorer/aur");
 }
 
 QString AurBuildJob::buildDirectory() const

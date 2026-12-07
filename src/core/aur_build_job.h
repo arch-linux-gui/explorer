@@ -18,8 +18,7 @@ struct AurBuildJobConfig
 {
     QString gitProgram = QStringLiteral("git");
     QString makepkgProgram = QStringLiteral("makepkg");
-    // Parent of the per-pkgbase clones. Empty: CacheLocation + "/aur"
-    // (normally ~/.cache/explorer/aur).
+    // Parent of the per-pkgbase clones. Empty: AurBuildJob::defaultCacheRoot().
     QString cacheRoot;
     QString aurUrl = QStringLiteral("https://aur.archlinux.org");
 };
@@ -80,6 +79,8 @@ public:
 
     [[nodiscard]] Stage stage() const { return m_stage; }
     [[nodiscard]] QString pkgbase() const { return m_pkgbase; }
+    // GenericCacheLocation + "/explorer/aur", normally ~/.cache/explorer/aur.
+    [[nodiscard]] static QString defaultCacheRoot();
     // <cacheRoot>/<pkgbase>
     [[nodiscard]] QString buildDirectory() const;
     // Valid from AwaitingReview on.

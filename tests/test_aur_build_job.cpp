@@ -219,6 +219,21 @@ TEST_CASE("AurBuildJob clones, waits for review, then builds", "[aur_build_job]"
     REQUIRE(matching(tools.log(), " -s").isEmpty());
 }
 
+TEST_CASE("AurBuildJob caches clones in a path without spaces", "[aur_build_job]")
+{
+    TestApp::ensure();
+    // main() sets this organization name; CacheLocation would include it.
+    const QString organization = QCoreApplication::organizationName();
+    QCoreApplication::setOrganizationName("Arch Linux GUI");
+    const QString root = AurBuildJob::defaultCacheRoot();
+    const QString dir = AurBuildJob("foo").buildDirectory();
+    QCoreApplication::setOrganizationName(organization);
+
+    REQUIRE(root.endsWith("/explorer/aur"));
+    REQUIRE_FALSE(root.contains("Arch Linux GUI"));
+    REQUIRE(dir == root + "/foo");
+}
+
 TEST_CASE("AurBuildJob pulls an existing clone and shows the diff", "[aur_build_job]")
 {
     TestApp::ensure();
