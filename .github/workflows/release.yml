@@ -172,7 +172,7 @@ jobs:
           ### Requirements
           - Qt6 (Core, Gui, Widgets, Network, Concurrent)
           - libalpm (pacman library)
-          - yay or paru (for AUR support)
+          - git and base-devel (makepkg), to build AUR packages
         files: |
           explorer-${{ needs.build.outputs.version }}-linux-x86_64.tar.gz
         draft: false

@@ -15,8 +15,9 @@ class AurBackend;
  *
  * Repository packages are installed, removed and upgraded by explorer-helper
  * through HelperClient; the helper asks polkit and runs pacman as root.
- * AUR packages go to an AurBackend (YayBackend when yay is installed; set
- * another with setAurBackend()). One operation at a time.
+ * AUR packages go to an AurBackend: the GUI installs an AurPipelineBackend
+ * (built in-app, reviewed by the user) with setAurBackend() at startup;
+ * without one, AUR operations are refused. One operation at a time.
  *
  * Every started operation reports operationStarted(), then
  * operationOutput() chunks (one line each for helper operations), then

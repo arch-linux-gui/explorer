@@ -1198,7 +1198,7 @@ TEST_CASE("PackageManager reports refusals as operationError", "[integration][pa
     {
         ManagerEvents events;
         manager.installPackage("yay-bin", "aur");
-        REQUIRE(events.errors.first().contains("needs yay"));
+        REQUIRE(events.errors.first().contains("is an AUR package"));
     }
     REQUIRE(f.pacmanCalls().isEmpty());
 }

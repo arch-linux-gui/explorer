@@ -3,7 +3,6 @@
 #include "../utils/logging.h"
 #include "aur_backend.h"
 #include "operation_outcome.h"
-#include "yay_backend.h"
 
 PackageManager& PackageManager::instance()
 {
@@ -19,16 +18,6 @@ PackageManager::PackageManager()
     connect(m_helper, &HelperClient::operationOutput, this, &PackageManager::onHelperOutput);
     connect(m_helper, &HelperClient::operationFinished, this, &PackageManager::onHelperFinished);
     connect(m_helper, &HelperClient::requestFailed, this, &PackageManager::onHelperRequestFailed);
-
-    if (YayBackend::isAvailable())
-    {
-        setAurBackend(new YayBackend(this));
-        spdlog::info("Using yay for AUR packages");
-    }
-    else
-    {
-        spdlog::info("yay not found: AUR installs and upgrades are unavailable");
-    }
 }
 
 void PackageManager::setAurBackend(AurBackend* backend)
@@ -89,7 +78,7 @@ void PackageManager::installPackage(const QString& packageName, const QString& r
     if (isAurRepository(repository) && !m_aurBackend)
     {
         emit operationError(
-            tr("%1 is an AUR package. Installing AUR packages needs yay, which is not installed.").arg(packageName));
+            tr("%1 is an AUR package, and building AUR packages is not available here.").arg(packageName));
         return;
     }
 
@@ -140,7 +129,7 @@ void PackageManager::updatePackage(const QString& packageName, const QString& re
     if (isAurRepository(repository) && !m_aurBackend)
     {
         emit operationError(
-            tr("%1 is an AUR package. Updating AUR packages needs yay, which is not installed.").arg(packageName));
+            tr("%1 is an AUR package, and building AUR packages is not available here.").arg(packageName));
         return;
     }
 

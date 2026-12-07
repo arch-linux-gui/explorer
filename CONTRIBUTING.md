@@ -109,10 +109,10 @@ Runs package operations, one at a time, and reports them with
 `operationStarted`/`operationOutput`/`operationCompleted`/`operationError`:
 - Repository install/uninstall/update and the system upgrade go through
   `HelperClient` to `explorer-helper`
-- AUR installs and upgrades go to an `AurBackend` (`YayBackend` when yay is
-  installed; `setAurBackend()` plugs in another implementation)
-- Cancel asks the helper to interrupt its pacman (`Cancel(id)`), or stops
-  our own yay process
+- AUR installs and upgrades go to an `AurBackend`; `MainWindow` installs
+  an `AurPipelineBackend` with `setAurBackend()` at startup
+- Cancel asks the helper to interrupt its pacman (`Cancel(id)`), or the
+  AUR backend to stop its current step
 
 #### HelperClient
 Asynchronous client of the `org.arkalinuxgui.Explorer1` D-Bus interface
@@ -136,7 +136,7 @@ variables exist for tests only, are ignored on the system bus, and
 Pure, dependency-free logic pulled out of GUI classes specifically so it can
 be unit tested: `pacman_conf` scans `pacman.conf` text for `[multilib]`/
 `[chaotic-aur]` section state (`SettingsWidget` reads the file and calls
-into it); `progress_parser` turns raw pacman/yay/paru output lines into a
+into it); `progress_parser` turns raw pacman/makepkg output lines into a
 `ProgressParseResult` (`PackageDetailsDialog` applies the result to its
 widgets). When adding logic to a GUI class, prefer this pattern — a free
 function in `core` taking plain data in and returning plain data out — over
@@ -229,7 +229,7 @@ return plain data, with no Qt Widgets or I/O, for example:
 - `AurHelper::parseAurPackage` — AUR JSON → `PackageInfo`
 - `PacmanConf::isMultilibEnabled` / `isChaoticAurEnabled` — `pacman.conf`
   section-state parsing
-- `parseOperationProgress` — pacman/yay/paru output line → `ProgressParseResult`
+- `parseOperationProgress` — pacman/makepkg output line → `ProgressParseResult`
 
 When you add a test-worthy piece of logic to a GUI class, pull it out the
 same way (see [pacman_conf / progress_parser](#pacman_conf--progress_parser)
@@ -239,13 +239,28 @@ above) rather than writing it inline in a slot.
 the `tests/` subdirectory and the `find_package(Catch2 3 REQUIRED)` call —
 pass `-DBUILD_TESTING=OFF` to skip both if you don't have `catch2` installed.
 
-## AUR Helper
+## AUR Builds
 
-AUR installs and upgrades use **yay** when it is on `PATH`; without it,
-AUR packages cannot be installed or upgraded from Explorer. yay runs as the
-user (makepkg refuses root) and elevates its own pacman calls with
-`--sudo pkexec`, the one remaining use of `pkexec`, which goes away once AUR
-builds move into Explorer.
+Explorer builds AUR packages itself; there is no yay/paru dependency.
+`AurPipelineBackend` (`core/aur_pipeline_backend.*`) is the state machine:
+
+1. **Resolving**: AUR RPC lookups give each name's pkgbase; `AurBuildJob`
+   clones (or pulls) `~/.cache/explorer/aur/<pkgbase>` and reads the
+   committed `.SRCINFO` (never `makepkg --printsrcinfo`, which would run the
+   PKGBUILD); `planAurBuild()` is re-run until nothing is missing.
+2. **Reviewing**: `reviewRequested(AurReview)` for every base in build
+   order, the first one with the plan summary; `MainWindow` shows a
+   `PkgbuildReviewDialog` and answers `acceptReview(id)`/`rejectReview(id)`.
+   Nothing is installed or built before every PKGBUILD is approved.
+3. One helper `Install(repoPackages, asDeps=true)`, then for each base:
+   re-check its dependencies, `makepkg --noconfirm` (no `-s`, as the user),
+   `InstallBuilt(fds, asDeps)` with only the requested split packages.
+
+`upgradeAll()` runs `Upgrade()` first, then the same steps for installed
+foreign packages with AUR updates. The system pieces (libalpm lookups, the
+AUR RPC, git/makepkg paths, the helper via `HelperOperations`) are
+injectable; `tests/test_aur_pipeline_backend.cpp` drives it with fakes and
+the integration test runs it against the real helper with a real makepkg.
 
 ## Privileges
 
@@ -266,4 +281,4 @@ start the app with `EXPLORER_HELPER_BUS=session` (see the README and the
 integration test for a stub polkit and fake pacman).
 
 New privileged features belong in the helper as a narrow method with
-validated arguments, not in a `pkexec` call from the app.
+validated arguments; the app never elevates a process itself.

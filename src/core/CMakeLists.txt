@@ -51,8 +51,6 @@ add_library(core STATIC
     srcinfo.h
     transaction_preview.cpp
     transaction_preview.h
-    yay_backend.cpp
-    yay_backend.h
 )
 
 target_include_directories(core PUBLIC ${ALPM_INCLUDE_DIRS})

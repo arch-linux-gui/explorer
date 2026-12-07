@@ -4,7 +4,7 @@
 #include <QString>
 #include <optional>
 
-// Pure parsing of pacman/yay/paru operation output, extracted so the
+// Pure parsing of pacman and makepkg operation output, extracted so the
 // progress-message and progress-bar logic can be unit tested without a
 // QProgressBar/QLabel-backed dialog.
 struct ProgressParseResult

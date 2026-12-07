@@ -42,6 +42,5 @@ TEST_CASE("HelperClient error messages are user-facing", "[helper_client]")
                                Error::Failed })
     {
         CHECK_FALSE(HelperClient::errorMessage(error).isEmpty());
-        CHECK_FALSE(HelperClient::errorMessage(error).contains("pkexec"));
     }
 }

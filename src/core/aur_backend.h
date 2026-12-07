@@ -9,7 +9,7 @@
  *
  * Repository operations always go through explorer-helper; AUR operations
  * need a build step as the user first, so they are delegated to an
- * AurBackend (today YayBackend). PackageManager starts at most one
+ * AurBackend (AurPipelineBackend). PackageManager starts at most one
  * operation at a time and forwards the signals as its own.
  *
  * Contract: after install() or upgradeAll() the backend emits output()
@@ -28,7 +28,7 @@ public:
     }
     ~AurBackend() override = default;
 
-    // Short name for logs and messages, e.g. "yay".
+    // Short name for logs and messages.
     [[nodiscard]] virtual QString name() const = 0;
 
     // Install one AUR package, or update it to the newest version, with any

@@ -10,7 +10,7 @@ A modern, native package manager for Arch Linux built with Qt6 and C++20. This i
 - **Package Management**: Install, uninstall, and update packages
 - **Modern UI**: Clean, dark-themed interface with responsive design
 - **Privileged helper**: Repository installs, removals, upgrades and `pacman.conf` changes run in `explorer-helper`, a small root D-Bus service that asks polkit first; the app itself never runs as root
-- **AUR via yay**: AUR packages are installed and upgraded with yay when it is installed
+- **AUR builds without an AUR helper**: Explorer fetches AUR packages with git, shows you each PKGBUILD to approve, builds them with makepkg as your user and installs the result through `explorer-helper`; no yay or paru needed
 - **Thread-Safe**: Uses modern C++ threading features for safe concurrent operations
 - **Comprehensive Logging**: [spdlog](https://github.com/gabime/spdlog)-backed logging with configurable verbosity (see [Logging](#logging) below)
 
@@ -32,8 +32,8 @@ sudo pacman -S base-devel cmake qt6-base qt6-svg alpm pkgconf spdlog catch2
 ```
 
 At runtime Explorer also needs `polkit` and a polkit authentication agent
-(every desktop edition ships one), and the D-Bus system bus. Install `yay`
-if you want to work with packages from the AUR.
+(every desktop edition ships one), and the D-Bus system bus. Building AUR
+packages needs `git` and `base-devel` (makepkg).
 
 `catch2` is only needed to build the test suite (see [Testing](#testing) below); pass `-DBUILD_TESTING=OFF` to `cmake` to skip it.
 
@@ -86,9 +86,16 @@ process, then runs `pacman` with a fixed argument list and streams its
 output back to that caller only. It handles one operation at a time and
 exits after a minute without work.
 
-AUR packages still go through yay, which runs as the user and elevates its
-own pacman calls with `pkexec`; moving AUR builds into Explorer will remove
-that last use of `pkexec`.
+AUR packages are built by Explorer itself, as the user, never as root: it
+clones the package's AUR repository into `~/.cache/explorer/aur/<pkgbase>`,
+reads its `.SRCINFO` (as data; nothing from the AUR runs yet), resolves the
+dependencies (installed, then the repositories, then the AUR by exact name)
+and shows every PKGBUILD, with the changes since the last fetch, for
+approval. Only then does it ask the helper to install the repository
+dependencies (`Install`, as dependencies), and builds each AUR package in
+dependency order with `makepkg` (without `-s`) and passes the built files
+to the helper as open file descriptors (`InstallBuilt`). Explorer does not
+use `pkexec` or `sudo` anywhere.
 
 ## Running
 
