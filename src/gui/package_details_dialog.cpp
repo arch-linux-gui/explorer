@@ -2,6 +2,7 @@
 #include "../core/alpm_wrapper.h"
 #include "../core/package_manager.h"
 #include "../core/progress_parser.h"
+#include "../core/safe_link.h"
 #include "../utils/logging.h"
 #include <QCoreApplication>
 #include <QDesktopServices>
@@ -94,12 +95,14 @@ void PackageDetailsDialog::setupUi()
 
     // Header with name and repository badge
     auto* headerLayout = new QHBoxLayout();
+    m_nameLabel->setTextFormat(Qt::PlainText);
     m_nameLabel->setText(m_info.name);
     m_nameLabel->setObjectName("details-title");
     headerLayout->addWidget(m_nameLabel);
     headerLayout->addStretch();
 
     // Repository badge (member so we can update it later)
+    m_repositoryLabel->setTextFormat(Qt::PlainText);
     m_repositoryLabel->setText(m_info.repository);
     m_repositoryLabel->setProperty("class", "repo-badge");
     headerLayout->addWidget(m_repositoryLabel);
@@ -113,7 +116,9 @@ void PackageDetailsDialog::setupUi()
     mainLayout->addLayout(headerLayout);
 
     // Description right under the name
-    auto* descLabel = new QLabel(m_info.description, this);
+    auto* descLabel = new QLabel(this);
+    descLabel->setTextFormat(Qt::PlainText);
+    descLabel->setText(m_info.description);
     descLabel->setObjectName("details-desc");
     descLabel->setWordWrap(true);
     mainLayout->addWidget(descLabel);
@@ -139,6 +144,7 @@ void PackageDetailsDialog::setupUi()
     // Version (top-left)
     auto* versionTitle = new QLabel("Version", this);
     versionTitle->setProperty("class", "detail-label");
+    m_versionLabel->setTextFormat(Qt::PlainText);
     m_versionLabel->setText(m_info.version);
     m_versionLabel->setProperty("class", "detail-value");
     infoGrid->addWidget(versionTitle, 0, 0, Qt::AlignTop);
@@ -149,6 +155,7 @@ void PackageDetailsDialog::setupUi()
     {
         auto* maintainerTitle = new QLabel("Maintainer", this);
         maintainerTitle->setProperty("class", "detail-label");
+        m_maintainerLabel->setTextFormat(Qt::PlainText);
         m_maintainerLabel->setText(m_info.maintainer);
         m_maintainerLabel->setProperty("class", "detail-value");
         infoGrid->addWidget(maintainerTitle, 0, 2, Qt::AlignTop);
@@ -160,9 +167,23 @@ void PackageDetailsDialog::setupUi()
     {
         auto* urlTitle = new QLabel("Upstream URL", this);
         urlTitle->setProperty("class", "detail-label");
-        m_urlLabel->setText(QString("<a href='%1' style='color: #3b82f6;'>%1</a>").arg(m_info.upstreamUrl));
-        m_urlLabel->setOpenExternalLinks(true);
-        m_urlLabel->setTextInteractionFlags(Qt::TextBrowserInteraction);
+        // The URL comes from the AUR or a sync DB: only http(s) becomes a
+        // link, escaped; anything else is shown as inert plain text.
+        const QString anchor = SafeLink::anchorHtml(m_info.upstreamUrl, "color: #3b82f6;");
+        if (anchor.isEmpty())
+        {
+            m_urlLabel->setTextFormat(Qt::PlainText);
+            m_urlLabel->setText(m_info.upstreamUrl);
+            m_urlLabel->setOpenExternalLinks(false);
+            m_urlLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        }
+        else
+        {
+            m_urlLabel->setTextFormat(Qt::RichText);
+            m_urlLabel->setText(anchor);
+            m_urlLabel->setOpenExternalLinks(true);
+            m_urlLabel->setTextInteractionFlags(Qt::TextBrowserInteraction);
+        }
         m_urlLabel->setWordWrap(true);
         m_urlLabel->setProperty("class", "detail-value");
         infoGrid->addWidget(urlTitle, 1, 0, Qt::AlignTop);
@@ -254,6 +275,7 @@ void PackageDetailsDialog::setupUi()
 
         command = QString("yay -S %1").arg(m_info.name);
         auto* commandText = new QLabel(this);
+        commandText->setTextFormat(Qt::PlainText);
         commandText->setText(command);
         commandText->setObjectName("command-display");
         commandText->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -294,7 +316,9 @@ void PackageDetailsDialog::setupUi()
         commandLayout->addLayout(buttonLayout);
 
         command = QString("sudo pacman -S %1").arg(m_info.name);
-        auto* commandText = new QLabel(command, this);
+        auto* commandText = new QLabel(this);
+        commandText->setTextFormat(Qt::PlainText);
+        commandText->setText(command);
         commandText->setObjectName("command-display");
         commandText->setTextInteractionFlags(Qt::TextSelectableByMouse);
         commandLayout->addWidget(commandText);

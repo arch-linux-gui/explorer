@@ -27,18 +27,24 @@ public:
 
         auto* infoLayout = new QVBoxLayout();
 
-        auto* nameLabel = new QLabel(m_info.name, this);
+        auto* nameLabel = new QLabel(this);
+        nameLabel->setTextFormat(Qt::PlainText);
+        nameLabel->setText(m_info.name);
         auto nameFont = nameLabel->font();
         nameFont.setBold(true);
         nameFont.setPointSize(12);
         nameLabel->setFont(nameFont);
         infoLayout->addWidget(nameLabel);
 
-        auto* versionLabel = new QLabel(QString("%1 → %2").arg(m_info.oldVersion, m_info.newVersion), this);
+        auto* versionLabel = new QLabel(this);
+        versionLabel->setTextFormat(Qt::PlainText);
+        versionLabel->setText(QString("%1 → %2").arg(m_info.oldVersion, m_info.newVersion));
         versionLabel->setProperty("class", "secondary-text");
         infoLayout->addWidget(versionLabel);
 
-        auto* repoLabel = new QLabel(m_info.repository, this);
+        auto* repoLabel = new QLabel(this);
+        repoLabel->setTextFormat(Qt::PlainText);
+        repoLabel->setText(m_info.repository);
         repoLabel->setProperty("class", "dim-text");
         infoLayout->addWidget(repoLabel);
 

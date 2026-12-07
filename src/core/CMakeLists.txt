@@ -14,6 +14,8 @@ add_library(core STATIC
     pacman_conf.h
     progress_parser.cpp
     progress_parser.h
+    safe_link.cpp
+    safe_link.h
 )
 
 target_include_directories(core PUBLIC ${ALPM_INCLUDE_DIRS})

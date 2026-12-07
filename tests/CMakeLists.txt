@@ -6,6 +6,7 @@ add_executable(explorer_tests
     test_package_commands.cpp
     test_pacman_conf.cpp
     test_progress_parser.cpp
+    test_safe_link.cpp
 )
 
 target_link_libraries(explorer_tests PRIVATE

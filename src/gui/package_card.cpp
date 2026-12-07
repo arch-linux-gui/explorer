@@ -38,6 +38,7 @@ void PackageCard::setupUi()
     // Header with name and status
     auto* headerLayout = new QHBoxLayout();
 
+    m_nameLabel->setTextFormat(Qt::PlainText);
     m_nameLabel->setText(m_info.name);
     m_nameLabel->setObjectName("card-name");
     m_nameLabel->setWordWrap(false);
@@ -51,6 +52,7 @@ void PackageCard::setupUi()
     mainLayout->addLayout(headerLayout);
 
     // Description - with word wrap and proper sizing
+    m_descriptionLabel->setTextFormat(Qt::PlainText);
     m_descriptionLabel->setText(m_info.description);
     m_descriptionLabel->setObjectName("card-description");
     m_descriptionLabel->setWordWrap(true);
@@ -60,11 +62,13 @@ void PackageCard::setupUi()
     mainLayout->addWidget(m_descriptionLabel, 1);
 
     // Version
+    m_versionLabel->setTextFormat(Qt::PlainText);
     m_versionLabel->setText(QString("Version: %1").arg(m_info.version));
     m_versionLabel->setObjectName("card-version");
     mainLayout->addWidget(m_versionLabel, 0);
 
     // Repository badge
+    m_repositoryLabel->setTextFormat(Qt::PlainText);
     m_repositoryLabel->setText(m_info.repository);
     m_repositoryLabel->setProperty("class", "repo-badge");
     m_repositoryLabel->setAlignment(Qt::AlignLeft);
