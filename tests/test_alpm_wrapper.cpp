@@ -187,3 +187,55 @@ TEST_CASE("AlpmWrapper: the first sync DB that has a package decides updates", "
     REQUIRE(updates[1].newVersion == "1.1-1");
     REQUIRE(updates[1].repository == "core");
 }
+
+TEST_CASE("AlpmWrapper dependency lookups honour provides and versions", "[alpm_wrapper]")
+{
+    FakeAlpmRoot root;
+    root.addLocal({ "glibc", "2.40-1", { } });
+    root.addLocal({ "libfoo", "1.2-1", { "libfoo.so=1-64", "foo-compat" } });
+    root.addLocal({ "my-aur-tool", "0.1-1", { } });
+    root.addSyncDb("core", { { "glibc", "2.40-1", { } } });
+    root.addSyncDb("extra",
+                   { { "rust", "1:1.80-1", { "cargo", "rustc=1.80" } },
+                     { "libfoo", "1.2-1", { "libfoo.so=1-64" } },
+                     { "rustup", "1.27-1", { "cargo", "rustc" } } });
+
+    AlpmSession session(root.config());
+    REQUIRE(session.ok);
+    auto& alpm = AlpmWrapper::instance();
+
+    SECTION("installed by name or provides")
+    {
+        REQUIRE(alpm.isSatisfiedLocally("glibc"));
+        REQUIRE(alpm.isSatisfiedLocally("glibc>=2.39"));
+        REQUIRE_FALSE(alpm.isSatisfiedLocally("glibc>=3"));
+        REQUIRE(alpm.isSatisfiedLocally("libfoo.so"));
+        REQUIRE(alpm.isSatisfiedLocally("foo-compat"));
+        REQUIRE_FALSE(alpm.isSatisfiedLocally("cargo"));
+    }
+
+    SECTION("sync satisfier by name or provides, first match wins")
+    {
+        REQUIRE(alpm.findSyncSatisfier("rust") == "rust");
+        REQUIRE(alpm.findSyncSatisfier("cargo") == "rust");
+        REQUIRE(alpm.findSyncSatisfier("rustc>=1.80") == "rust");
+        REQUIRE(alpm.findSyncSatisfier("rustc>=2").isEmpty());
+        REQUIRE(alpm.findSyncSatisfier("not-a-package").isEmpty());
+    }
+
+    SECTION("foreign packages are the installed ones in no sync db")
+    {
+        const QVector<PackageInfo> foreign = alpm.getForeignPackages();
+        REQUIRE(foreign.size() == 1);
+        REQUIRE(foreign[0].name == "my-aur-tool");
+        REQUIRE(foreign[0].version == "0.1-1");
+    }
+}
+
+TEST_CASE("AlpmWrapper lookups are safe before initialize", "[alpm_wrapper]")
+{
+    AlpmWrapper::instance().release();
+    REQUIRE_FALSE(AlpmWrapper::instance().isSatisfiedLocally("glibc"));
+    REQUIRE(AlpmWrapper::instance().findSyncSatisfier("glibc").isEmpty());
+    REQUIRE(AlpmWrapper::instance().getForeignPackages().isEmpty());
+}

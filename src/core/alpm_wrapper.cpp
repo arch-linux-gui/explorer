@@ -382,3 +382,76 @@ void AlpmWrapper::refreshDatabases()
         spdlog::info("ALPM databases refreshed");
     }
 }
+
+bool AlpmWrapper::isSatisfiedLocally(const QString& dependency)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (!m_initialized)
+    {
+        return false;
+    }
+
+    alpm_db_t* localDb = alpm_get_localdb(m_handle);
+    if (!localDb)
+    {
+        return false;
+    }
+
+    return alpm_find_satisfier(alpm_db_get_pkgcache(localDb), dependency.toUtf8().constData()) != nullptr;
+}
+
+QString AlpmWrapper::findSyncSatisfier(const QString& dependency)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (!m_initialized || !m_syncDbs)
+    {
+        return { };
+    }
+
+    // No question callback is registered, so with several providers libalpm
+    // picks the first one, as `pacman --noconfirm` would.
+    alpm_pkg_t* pkg = alpm_find_dbs_satisfier(m_handle, m_syncDbs, dependency.toUtf8().constData());
+    return pkg ? QString::fromUtf8(alpm_pkg_get_name(pkg)) : QString();
+}
+
+QVector<PackageInfo> AlpmWrapper::getForeignPackages()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    QVector<PackageInfo> packages;
+    if (!m_initialized)
+    {
+        return packages;
+    }
+
+    alpm_db_t* localDb = alpm_get_localdb(m_handle);
+    if (!localDb)
+    {
+        return packages;
+    }
+
+    for (alpm_list_t* i = alpm_db_get_pkgcache(localDb); i; i = i->next)
+    {
+        auto* pkg = static_cast<alpm_pkg_t*>(i->data);
+        const char* name = alpm_pkg_get_name(pkg);
+
+        bool inSync = false;
+        for (alpm_list_t* j = m_syncDbs; j && !inSync; j = j->next)
+        {
+            inSync = alpm_db_get_pkg(static_cast<alpm_db_t*>(j->data), name) != nullptr;
+        }
+
+        if (!inSync)
+        {
+            PackageInfo info;
+            info.name = QString::fromUtf8(name);
+            info.version = QString::fromUtf8(alpm_pkg_get_version(pkg));
+            info.repository = QStringLiteral("local");
+            packages.push_back(std::move(info));
+        }
+    }
+
+    return packages;
+}

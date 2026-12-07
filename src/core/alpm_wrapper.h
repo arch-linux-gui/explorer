@@ -52,6 +52,16 @@ public:
     // in pacman); an update is reported only if that version is newer.
     QVector<UpdateInfo> getAvailableUpdates();
 
+    // Read-only dependency lookups for the AUR build plan. `dependency` is a
+    // pacman dependency string ("foo", "foo>=1.2", "libfoo.so=1-64").
+    // True if an installed package is, or provides, a match.
+    [[nodiscard]] bool isSatisfiedLocally(const QString& dependency);
+    // Name of the sync package pacman would pick for `dependency` (by name
+    // or provides, first repository wins), or an empty string.
+    QString findSyncSatisfier(const QString& dependency);
+    // Installed packages that are in no sync DB (`pacman -Qm`): name, version.
+    QVector<PackageInfo> getForeignPackages();
+
 private:
     AlpmWrapper();
 
