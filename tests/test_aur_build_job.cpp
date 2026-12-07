@@ -18,7 +18,10 @@ case "$1" in
   clone)
     dir="${@: -1}"
     mkdir -p "$dir/.git"
-    [ -e "$d/empty-repo" ] || cp "$d/PKGBUILD.src" "$dir/PKGBUILD"
+    if [ ! -e "$d/empty-repo" ]; then
+      cp "$d/PKGBUILD.src" "$dir/PKGBUILD"
+      [ -e "$d/no-srcinfo" ] || cp "$d/SRCINFO" "$dir/.SRCINFO"
+    fi
     echo 1111 > "$dir/.git/HEAD_ID"
     echo "Cloning into '$dir'..." >&2 ;;
   -C)
@@ -39,7 +42,7 @@ const char* FakeMakepkg = R"SH(#!/bin/bash
 d="$(dirname "$0")"
 echo "makepkg $PWD $*" >> "$d/log"
 case "$1" in
-  --printsrcinfo) cat "$d/SRCINFO" ;;
+  --printsrcinfo) echo "must not source the PKGBUILD" >&2; exit 1 ;;
   --noconfirm)
     if [ -e "$d/fail-build" ]; then echo "==> ERROR: A failure occurred in build()." >&2; exit 4; fi
     if [ -e "$d/slow-build" ]; then sleep 30; fi
@@ -187,8 +190,8 @@ TEST_CASE("AurBuildJob clones, waits for review, then builds", "[aur_build_job]"
 
     REQUIRE(matching(tools.log(), "git clone")
             == QStringList { "git clone --depth=1 -- https://aur.example.org/foo.git " + tools.path("cache/aur/foo") });
-    REQUIRE(matching(tools.log(), "makepkg")
-            == QStringList { "makepkg " + tools.path("cache/aur/foo") + " --printsrcinfo" });
+    // .SRCINFO is read from the clone: nothing from the AUR runs before review.
+    REQUIRE(matching(tools.log(), "makepkg").isEmpty());
 
     // Nothing is built while the review is pending.
     TestApp::waitFor([] { return false; }, 200);
@@ -210,9 +213,9 @@ TEST_CASE("AurBuildJob clones, waits for review, then builds", "[aur_build_job]"
                                              AurBuildJob::Stage::Finished });
 
     const QStringList makepkgCalls = matching(tools.log(), "makepkg");
-    REQUIRE(makepkgCalls.size() == 3);
-    REQUIRE(makepkgCalls[1] == "makepkg " + tools.path("cache/aur/foo") + " --noconfirm");
-    REQUIRE(makepkgCalls[2] == "makepkg " + tools.path("cache/aur/foo") + " --packagelist");
+    REQUIRE(makepkgCalls.size() == 2);
+    REQUIRE(makepkgCalls[0] == "makepkg " + tools.path("cache/aur/foo") + " --noconfirm");
+    REQUIRE(makepkgCalls[1] == "makepkg " + tools.path("cache/aur/foo") + " --packagelist");
     REQUIRE(matching(tools.log(), " -s").isEmpty());
 }
 
@@ -300,6 +303,17 @@ TEST_CASE("AurBuildJob propagates failures", "[aur_build_job]")
         REQUIRE(TestApp::waitFor([&] { return rec.done; }));
         REQUIRE_FALSE(rec.reviewed);
         REQUIRE_FALSE(rec.error.isEmpty());
+    }
+    SECTION("no .SRCINFO in the clone")
+    {
+        tools.touch("no-srcinfo");
+        AurBuildJob job("foo", tools.config());
+        JobRecorder rec(job);
+        job.start();
+        REQUIRE(TestApp::waitFor([&] { return rec.done; }));
+        REQUIRE_FALSE(rec.reviewed);
+        REQUIRE(rec.error.contains(".SRCINFO"));
+        REQUIRE(tools.log().filter("makepkg").isEmpty());
     }
     SECTION("program missing")
     {

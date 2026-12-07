@@ -183,30 +183,33 @@ void AurBuildJob::readSrcInfo()
 {
     setStage(Stage::ReadingSrcInfo);
     const QString dir = buildDirectory();
-    run(m_config.makepkgProgram,
-        { "--printsrcinfo" },
-        dir,
-        true,
-        [this, dir](const QByteArray& out)
-        {
-            const SrcInfoParseResult parsed = parseSrcInfo(QString::fromUtf8(out));
-            if (!parsed.ok)
-            {
-                fail(tr("Could not read the package information of %1: %2").arg(m_pkgbase, parsed.error));
-                return;
-            }
-            m_srcinfo = parsed.srcinfo;
 
-            QFile pkgbuild(dir + QStringLiteral("/PKGBUILD"));
-            if (!pkgbuild.open(QIODevice::ReadOnly))
-            {
-                fail(tr("Cannot read the PKGBUILD of %1").arg(m_pkgbase));
-                return;
-            }
+    // The AUR requires a .SRCINFO in every commit. It is read as data:
+    // `makepkg --printsrcinfo` would source the PKGBUILD, running code from
+    // the AUR before the user has reviewed it.
+    QFile srcinfoFile(dir + QStringLiteral("/.SRCINFO"));
+    if (!srcinfoFile.open(QIODevice::ReadOnly))
+    {
+        fail(tr("%1 has no .SRCINFO file").arg(m_pkgbase));
+        return;
+    }
+    const SrcInfoParseResult parsed = parseSrcInfo(QString::fromUtf8(srcinfoFile.readAll()));
+    if (!parsed.ok)
+    {
+        fail(tr("Could not read the package information of %1: %2").arg(m_pkgbase, parsed.error));
+        return;
+    }
+    m_srcinfo = parsed.srcinfo;
 
-            setStage(Stage::AwaitingReview);
-            emit reviewRequested(QString::fromUtf8(pkgbuild.readAll()), m_diff);
-        });
+    QFile pkgbuild(dir + QStringLiteral("/PKGBUILD"));
+    if (!pkgbuild.open(QIODevice::ReadOnly))
+    {
+        fail(tr("Cannot read the PKGBUILD of %1").arg(m_pkgbase));
+        return;
+    }
+
+    setStage(Stage::AwaitingReview);
+    emit reviewRequested(QString::fromUtf8(pkgbuild.readAll()), m_diff);
 }
 
 void AurBuildJob::continueBuild()

@@ -31,7 +31,8 @@ struct AurBuildJobConfig
  *  1. Fetching: `git clone --depth=1 -- <aur>/<pkgbase>.git <dir>`, or, if
  *     <dir> exists, `git -C <dir> pull --ff-only` and, when HEAD moved,
  *     `git -C <dir> diff <old> <new> --`.
- *  2. ReadingSrcInfo: `makepkg --printsrcinfo`, parsed with parseSrcInfo().
+ *  2. ReadingSrcInfo: the clone's committed .SRCINFO, parsed with
+ *     parseSrcInfo(). Read as data: nothing from the AUR runs before review.
  *  3. AwaitingReview: reviewRequested() carries the PKGBUILD and the diff.
  *     Nothing is built until continueBuild() is called.
  *  4. Building: `makepkg --noconfirm` (no -s: dependencies must already be
