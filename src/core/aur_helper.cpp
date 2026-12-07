@@ -8,7 +8,6 @@
 #include <QJsonObject>
 #include <QNetworkRequest>
 #include <QProcess>
-#include <QUrlQuery>
 
 AurHelper::AurHelper(QObject* parent)
     : QObject(parent)
@@ -20,18 +19,9 @@ AurHelper::~AurHelper() = default;
 
 void AurHelper::searchPackages(const QString& query)
 {
-    spdlog::debug("{}", (QString("Searching AUR for: %1").arg(query)).toStdString());
+    spdlog::debug("Searching AUR for: {}", query.toStdString());
 
-    QUrl url("https://aur.archlinux.org/rpc/");
-    QUrlQuery urlQuery;
-    urlQuery.addQueryItem("v", "5");
-    urlQuery.addQueryItem("type", "search");
-    urlQuery.addQueryItem("arg", query);
-    url.setQuery(urlQuery);
-
-    QNetworkRequest request(url);
-    auto* reply = m_networkManager->get(request);
-
+    auto* reply = m_networkManager->get(AurRpc::makeRequest(AurRpc::searchUrl(query)));
     connect(reply, &QNetworkReply::finished, this, &AurHelper::onSearchFinished);
 }
 
@@ -47,48 +37,29 @@ void AurHelper::onSearchFinished()
 
     if (reply->error() != QNetworkReply::NoError)
     {
-        spdlog::error("{}", (QString("AUR search error: %1").arg(reply->errorString())).toStdString());
+        spdlog::error("AUR search error: {}", reply->errorString().toStdString());
         emit error(reply->errorString());
         return;
     }
 
-    QByteArray data = reply->readAll();
-    QJsonDocument doc = QJsonDocument::fromJson(data);
-
-    if (!doc.isObject())
+    const AurRpc::Reply parsed = AurRpc::parseReply(reply->readAll());
+    if (!parsed.ok)
     {
-        spdlog::error("Invalid AUR response format");
-        emit error("Invalid response from AUR");
+        spdlog::error("AUR search failed: {}", parsed.error.toStdString());
+        emit error(parsed.error);
         return;
     }
 
-    QJsonObject root = doc.object();
-    QJsonArray results = root["results"].toArray();
-
-    QVector<PackageInfo> packages;
-    for (const auto& result : results)
-    {
-        packages.push_back(parseAurPackage(result.toObject()));
-    }
-
-    spdlog::info("{}", (QString("Found %1 AUR packages").arg(packages.size())).toStdString());
-    emit searchCompleted(packages);
+    spdlog::info("Found {} AUR packages", parsed.packages.size());
+    emit searchCompleted(parsed.packages);
 }
 
 void AurHelper::getPackageInfo(const QString& packageName)
 {
-    spdlog::debug("{}", (QString("Getting AUR package info for: %1").arg(packageName)).toStdString());
+    spdlog::debug("Getting AUR package info for: {}", packageName.toStdString());
 
-    QUrl url("https://aur.archlinux.org/rpc/");
-    QUrlQuery urlQuery;
-    urlQuery.addQueryItem("v", "5");
-    urlQuery.addQueryItem("type", "info");
-    urlQuery.addQueryItem("arg", packageName);
-    url.setQuery(urlQuery);
-
-    QNetworkRequest request(url);
-    auto* reply = m_networkManager->get(request);
-
+    const QList<QUrl> urls = AurRpc::infoUrls({ packageName });
+    auto* reply = m_networkManager->get(AurRpc::makeRequest(urls.value(0)));
     connect(reply, &QNetworkReply::finished, this, &AurHelper::onPackageInfoFinished);
 }
 
@@ -109,57 +80,25 @@ void AurHelper::onPackageInfoFinished()
         return;
     }
 
-    QByteArray data = reply->readAll();
-    QJsonDocument doc = QJsonDocument::fromJson(data);
-
-    if (!doc.isObject())
+    const AurRpc::Reply parsed = AurRpc::parseReply(reply->readAll());
+    if (!parsed.ok)
     {
-        emit error("Invalid response from AUR");
+        emit error(parsed.error);
         return;
     }
 
-    QJsonObject root = doc.object();
-    QJsonArray results = root["results"].toArray();
-
-    if (results.isEmpty())
+    if (parsed.packages.isEmpty())
     {
-        emit error("Package not found in AUR");
+        emit error(tr("Package not found in AUR"));
         return;
     }
 
-    PackageInfo info = parseAurPackage(results[0].toObject());
-    emit packageInfoReceived(info);
+    emit packageInfoReceived(parsed.packages.first());
 }
 
 PackageInfo AurHelper::parseAurPackage(const QJsonObject& obj)
 {
-    PackageInfo info;
-    info.name = obj["Name"].toString();
-    info.version = obj["Version"].toString();
-    info.description = obj["Description"].toString();
-    info.repository = "AUR";
-    info.maintainer = obj["Maintainer"].toString();
-    info.upstreamUrl = obj["URL"].toString();
-
-    qint64 lastModified = obj["LastModified"].toInteger();
-    info.lastUpdated = QDateTime::fromSecsSinceEpoch(lastModified);
-
-    // Parse dependencies
-    QJsonArray depends = obj["Depends"].toArray();
-    for (const auto& dep : depends)
-    {
-        info.dependList.append(dep.toString());
-    }
-
-    // Also add make dependencies if available
-    QJsonArray makeDepends = obj["MakeDepends"].toArray();
-    for (const auto& dep : makeDepends)
-    {
-        QString depStr = dep.toString() + " (make)";
-        info.dependList.append(depStr);
-    }
-
-    return info;
+    return AurRpc::parsePackage(obj);
 }
 
 QVector<UpdateInfo> AurHelper::checkAurUpdates(std::stop_token stopToken)
@@ -198,15 +137,7 @@ QVector<UpdateInfo> AurHelper::checkAurUpdates(std::stop_token stopToken)
         QString version = parts[1];
 
         // Query AUR for latest version
-        QUrl url("https://aur.archlinux.org/rpc/");
-        QUrlQuery urlQuery;
-        urlQuery.addQueryItem("v", "5");
-        urlQuery.addQueryItem("type", "info");
-        urlQuery.addQueryItem("arg", name);
-        url.setQuery(urlQuery);
-
-        QNetworkRequest request(url);
-        auto reply = m_networkManager->get(request);
+        auto* reply = m_networkManager->get(AurRpc::makeRequest(AurRpc::infoUrls({ name }).value(0)));
 
         QEventLoop loop;
         connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
@@ -228,14 +159,11 @@ QVector<UpdateInfo> AurHelper::checkAurUpdates(std::stop_token stopToken)
 
         if (reply->error() == QNetworkReply::NoError)
         {
-            QByteArray data = reply->readAll();
-            QJsonDocument doc = QJsonDocument::fromJson(data);
-            QJsonObject root = doc.object();
-            QJsonArray results = root["results"].toArray();
+            const AurRpc::Reply parsed = AurRpc::parseReply(reply->readAll());
 
-            if (!results.isEmpty())
+            if (!parsed.packages.isEmpty())
             {
-                QString newVersion = results[0].toObject()["Version"].toString();
+                QString newVersion = parsed.packages.first().version;
                 if (AurRpc::isNewerVersion(newVersion, version))
                 {
                     UpdateInfo update;

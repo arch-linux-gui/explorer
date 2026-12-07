@@ -61,3 +61,16 @@ TEST_CASE("AurHelper::parseAurPackage handles missing optional fields", "[aur_he
     REQUIRE(info.upstreamUrl.isEmpty());
     REQUIRE(info.dependList.isEmpty());
 }
+
+TEST_CASE("AurHelper::parseAurPackage leaves lastUpdated invalid without LastModified", "[aur_helper]")
+{
+    QJsonObject obj;
+    obj["Name"] = "no-date";
+    obj["Version"] = "1.0-1";
+    obj["Maintainer"] = QJsonValue::Null;  // orphaned packages have a null maintainer
+
+    const PackageInfo info = AurHelper::parseAurPackage(obj);
+
+    REQUIRE_FALSE(info.lastUpdated.isValid());
+    REQUIRE(info.maintainer.isEmpty());
+}
