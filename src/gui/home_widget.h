@@ -2,20 +2,28 @@
 #define HOME_WIDGET_H
 
 #include "../utils/types.h"
-#include <QGridLayout>
+#include <QFutureWatcher>
 #include <QScrollArea>
+#include <QSet>
 #include <QTimer>
 #include <QVector>
 #include <QWidget>
 
-class PackageCard;
+class PackageDetailsLauncher;
+class PackageGrid;
 
 /**
  * @brief Widget displaying featured packages on the home screen.
- * 
+ *
+ * libalpm is only used on the thread pool: m_featuredWatcher resolves the
+ * featured list (repository, version) once, and m_statusWatcher refreshes the
+ * installed badges every few seconds. Results arrive through the watchers'
+ * finished signals on the GUI thread.
+ *
  * Memory Management:
- * - All Qt widget members use Qt parent-child ownership (raw pointers are non-owning)
- * - m_packageCards contains non-owning pointers to cards owned by m_contentWidget
+ * - All Qt members (widgets, watchers, timer, m_detailsLauncher) are Qt
+ *   children held by non-owning pointers.
+ * - Worker lambdas copy their inputs and touch nothing of this widget.
  */
 class HomeWidget : public QWidget
 {
@@ -26,23 +34,27 @@ public:
     ~HomeWidget() override = default;
 
 private:
+    struct FeaturedLoad
+    {
+        QVector<PackageInfo> packages;
+        QSet<QString> installed;
+    };
+
     void setupUi();
-    void loadFeaturedPackages();
-    void createPackageCards();
+    static QVector<PackageInfo> featuredPackages();
+    static FeaturedLoad resolveFeaturedPackages(QVector<PackageInfo> packages);
+    void onFeaturedLoaded();
     void checkInstalledPackages();
 
-    QVector<PackageInfo> m_featuredPackages;
-    QVector<PackageCard*> m_packageCards;  // Non-owning pointers, owned by m_contentWidget
-
-    // Qt parent-child managed widgets (non-owning pointers)
+    // Qt parent-child managed objects (non-owning pointers)
     QScrollArea* m_scrollArea = nullptr;
-    QWidget* m_contentWidget = nullptr;
-    QGridLayout* m_gridLayout = nullptr;
+    PackageGrid* m_grid = nullptr;
     QTimer* m_updateTimer = nullptr;
+    QFutureWatcher<FeaturedLoad>* m_featuredWatcher = nullptr;
+    QFutureWatcher<QSet<QString>>* m_statusWatcher = nullptr;
+    PackageDetailsLauncher* m_detailsLauncher = nullptr;
 
-private slots:
-    void onPackageClicked(const PackageInfo& info);
-    void onUpdateTimer();
+    bool m_featuredLoaded = false;
 };
 
 #endif  // HOME_WIDGET_H
