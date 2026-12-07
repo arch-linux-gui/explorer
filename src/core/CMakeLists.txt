@@ -6,6 +6,8 @@ add_library(core STATIC
     alpm_wrapper.h
     aur_helper.cpp
     aur_helper.h
+    output_tail.cpp
+    output_tail.h
     package_commands.cpp
     package_commands.h
     package_manager.cpp

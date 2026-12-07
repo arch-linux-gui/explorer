@@ -167,6 +167,7 @@ void PackageManager::executeCommand(const QString& command, const QStringList& a
 
     // Merge stdout and stderr so we capture all output
     m_process->setProcessChannelMode(QProcess::MergedChannels);
+    m_outputTail.clear();
 
     spdlog::debug("{}", (QString("Executing: %1 %2").arg(command, args.join(" "))).toStdString());
 
@@ -187,8 +188,9 @@ void PackageManager::executeCommand(const QString& command, const QStringList& a
 
 void PackageManager::onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus)
 {
-    QString output = m_process->readAllStandardOutput();
-    QString error = m_process->readAllStandardError();
+    // Channels are merged, so anything still buffered is in stdout.
+    onProcessOutput();
+    const QString error = m_outputTail.text();
 
     if (exitStatus == QProcess::NormalExit && exitCode == 0)
     {
@@ -199,7 +201,9 @@ void PackageManager::onProcessFinished(int exitCode, QProcess::ExitStatus exitSt
     {
         spdlog::error("{}", (QString("Operation failed with exit code %1").arg(exitCode)).toStdString());
         spdlog::error("{}", (QString("Error output: %1").arg(error)).toStdString());
-        emit operationCompleted(false, QString("Operation failed: %1").arg(error));
+        emit operationCompleted(false,
+                                error.isEmpty() ? QString("Operation failed with exit code %1").arg(exitCode)
+                                                : QString("Operation failed:\n%1").arg(error));
     }
 }
 
@@ -216,6 +220,7 @@ void PackageManager::onProcessOutput()
     QString output = m_process->readAll();
     if (!output.isEmpty())
     {
+        m_outputTail.append(output);
         spdlog::debug("{}", (QString("Process output: %1").arg(output.trimmed())).toStdString());
         emit operationOutput(output);
     }

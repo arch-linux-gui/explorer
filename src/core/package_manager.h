@@ -1,6 +1,7 @@
 #ifndef PACKAGE_MANAGER_H
 #define PACKAGE_MANAGER_H
 
+#include "output_tail.h"
 #include <QObject>
 #include <QProcess>
 #include <QString>
@@ -70,6 +71,8 @@ private:
     std::unique_ptr<QProcess> m_process;
     mutable std::mutex m_mutex;
     std::jthread m_killHelperThread;
+    // Last lines of merged stdout/stderr, shown when an operation fails.
+    OutputTail m_outputTail;
 
 private slots:
     void onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus);

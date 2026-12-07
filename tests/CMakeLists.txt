@@ -3,6 +3,7 @@
 # here. A full ALPM mock backend is deferred to 0.5.x.
 add_executable(explorer_tests
     test_aur_helper.cpp
+    test_output_tail.cpp
     test_package_commands.cpp
     test_pacman_conf.cpp
     test_progress_parser.cpp
