@@ -1,25 +1,35 @@
 #ifndef SEARCH_WIDGET_H
 #define SEARCH_WIDGET_H
 
-#include "../core/aur_helper.h"
+#include "../core/combined_request.h"
 #include "../utils/types.h"
 #include <QComboBox>
-#include <QGridLayout>
+#include <QFutureWatcher>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSet>
 #include <QVector>
 #include <QWidget>
-#include <memory>
+
+class AurHelper;
+class PackageDetailsLauncher;
+class PackageGrid;
 
 /**
  * @brief Widget for searching packages across repositories.
- * 
+ *
+ * A search has a libalpm part (on the thread pool, through m_repoWatcher) and
+ * an AUR part (AurHelper::requestSearch); both start together and feed one
+ * CombinedRequest. Repository results are shown as soon as they arrive; when
+ * the AUR fails they stay, with a notice. A new search starts a new
+ * generation, cancels the old AUR request and drops late answers.
+ *
  * Memory Management:
- * - m_aurHelper: Owned by std::unique_ptr for explicit lifetime management
- * - All Qt widget members use Qt parent-child ownership (raw pointers are non-owning)
- * - Package cards are dynamically created/destroyed in displayResults/clearResults
+ * - All Qt members (widgets, m_repoWatcher, m_aurHelper, m_detailsLauncher)
+ *   are Qt children held by non-owning pointers.
+ * - The worker lambda copies its inputs and touches nothing of this widget.
  */
 class SearchWidget : public QWidget
 {
@@ -33,33 +43,40 @@ public slots:
     void updateRepositoryList(bool multilibEnabled, bool chaoticAurEnabled = false);
 
 private:
-    void setupUi();
-    void performSearch();
-    void displayResults(const QVector<PackageInfo>& results);
-    void clearResults();
+    // Result of the libalpm part of a search, computed on a worker thread.
+    struct RepoSearch
+    {
+        quint64 generation = 0;
+        QVector<PackageInfo> packages;
+        QSet<QString> installed;  // installed package names, for the badges
+    };
 
-    // Qt parent-child managed widgets (non-owning pointers)
+    void setupUi();
+    void performSearch(const QString& query);
+    void onRepoSearchFinished();
+    void onAurSearchReceived(quint64 requestId, const QVector<PackageInfo>& results);
+    void onAurSearchFailed(quint64 requestId, const QString& message);
+    void showResults();
+    void setSearching(bool searching);
+
+    // Qt parent-child managed objects (non-owning pointers)
     QLineEdit* m_searchInput = nullptr;
     QPushButton* m_searchButton = nullptr;
     QComboBox* m_filterCombo = nullptr;
     QScrollArea* m_scrollArea = nullptr;
-    QWidget* m_contentWidget = nullptr;
-    QGridLayout* m_gridLayout = nullptr;
+    PackageGrid* m_grid = nullptr;
     QLabel* m_statusLabel = nullptr;
+    QFutureWatcher<RepoSearch>* m_repoWatcher = nullptr;
+    AurHelper* m_aurHelper = nullptr;
+    PackageDetailsLauncher* m_detailsLauncher = nullptr;
 
-    // Owned resources
-    std::unique_ptr<AurHelper> m_aurHelper;
-
-    QVector<PackageInfo> m_currentResults;
-    QVector<PackageInfo> m_allResults;
-    bool m_searchInProgress = false;
+    CombinedRequest<PackageInfo> m_search;
+    QSet<QString> m_installed;
+    quint64 m_aurRequestId = 0;  // 0: no AUR search in flight
 
 private slots:
     void onSearchClicked();
-    void onAurSearchCompleted(const QVector<PackageInfo>& results);
-    void onAurSearchError(const QString& errorMsg);
     void onFilterChanged(int index);
-    void onPackageClicked(const PackageInfo& info);
 };
 
 #endif  // SEARCH_WIDGET_H

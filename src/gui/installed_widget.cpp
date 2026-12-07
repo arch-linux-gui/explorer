@@ -127,8 +127,7 @@ void InstalledWidget::displayPackages(const QVector<PackageInfo>& packages)
 
     for (const auto& pkg : packages)
     {
-        auto* card = new PackageCard(pkg, m_contentWidget);
-        card->updateInstallStatus(true);
+        auto* card = new PackageCard(pkg, true, m_contentWidget);
         connect(card, &PackageCard::clicked, this, &InstalledWidget::onPackageClicked);
 
         m_gridLayout->addWidget(card, row, col);

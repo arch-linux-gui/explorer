@@ -1,5 +1,4 @@
 #include "package_card.h"
-#include "../core/alpm_wrapper.h"
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMouseEvent>
@@ -8,7 +7,7 @@
 #include <QStyleOption>
 #include <QVBoxLayout>
 
-PackageCard::PackageCard(const PackageInfo& info, QWidget* parent)
+PackageCard::PackageCard(const PackageInfo& info, bool installed, QWidget* parent)
     : QWidget(parent)
     , m_info(info)
     , m_nameLabel(new QLabel(this))
@@ -19,7 +18,7 @@ PackageCard::PackageCard(const PackageInfo& info, QWidget* parent)
 {
 
     setupUi();
-    checkInstallStatus();
+    updateInstallStatus(installed);
 }
 
 void PackageCard::setupUi()
@@ -75,12 +74,6 @@ void PackageCard::setupUi()
     mainLayout->addWidget(m_repositoryLabel, 0);
 
     setLayout(mainLayout);
-}
-
-void PackageCard::checkInstallStatus()
-{
-    m_isInstalled = AlpmWrapper::instance().isPackageInstalled(m_info.name);
-    updateInstallStatus(m_isInstalled);
 }
 
 void PackageCard::updateInstallStatus(bool installed)

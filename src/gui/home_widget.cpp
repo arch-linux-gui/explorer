@@ -107,7 +107,7 @@ void HomeWidget::createPackageCards()
 
     for (const auto& pkg : m_featuredPackages)
     {
-        auto* card = new PackageCard(pkg, m_contentWidget);
+        auto* card = new PackageCard(pkg, AlpmWrapper::instance().isPackageInstalled(pkg.name), m_contentWidget);
         connect(card, &PackageCard::clicked, this, &HomeWidget::onPackageClicked);
 
         m_gridLayout->addWidget(card, row, col);
@@ -129,7 +129,7 @@ void HomeWidget::checkInstalledPackages()
 {
     for (auto* card : m_packageCards)
     {
-        card->checkInstallStatus();
+        card->updateInstallStatus(AlpmWrapper::instance().isPackageInstalled(card->packageInfo().name));
     }
 }
 
