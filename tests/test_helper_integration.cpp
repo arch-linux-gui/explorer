@@ -8,8 +8,10 @@
 // runs with --session-bus and a fake pacman script that logs its argv, so
 // nothing here touches the host's pacman, /etc or the system bus.
 #include "../src/core/aur_backend.h"
+#include "../src/core/aur_pipeline_backend.h"
 #include "../src/core/helper_client.h"
 #include "../src/core/helper_dbus.h"
+#include "../src/core/helper_operations.h"
 #include "../src/core/package_manager.h"
 #include "../src/core/pacman_conf.h"
 
@@ -30,6 +32,8 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QProcess>
+#include <QSet>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimer>
 
@@ -1265,6 +1269,184 @@ TEST_CASE("PackageManager sends AUR operations to its AUR backend", "[integratio
     REQUIRE(backend->calls.size() == 4);
     REQUIRE(f.pacmanCalls()
             == QList<QStringList> { { "-Syu", "--noconfirm" }, { "-Rs", "--noconfirm", "--", "yay-bin" } });
+    manager.setAurBackend(nullptr);
+}
+
+// ---------------------------------------------------------------------------
+// The AUR pipeline end to end: fake git, real makepkg, the real helper
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+// "Clones" $d/aur/<name>/ like the AUR does.
+const char fakeAurGit[] = R"SH(#!/bin/bash
+d="$(dirname "$0")"
+case "$1" in
+  clone)
+    dir="${@: -1}"; url="${@: -2:1}"; name="$(basename "$url" .git)"
+    mkdir -p "$dir/.git"
+    [ -d "$d/aur/$name" ] && cp -r "$d/aur/$name/." "$dir/" ;;
+  -C)
+    case "$3" in
+      rev-parse) echo 1111 ;;
+    esac ;;
+esac
+)SH";
+
+// The real makepkg, as the user, with its output kept in the test directory.
+// --nodeps only because the fake pacman never installs the dependencies.
+const char makepkgWrapper[] = R"SH(#!/bin/bash
+d="$(dirname "$0")"
+export PKGDEST="$d/pkgdest" BUILDDIR="$d/makepkg-build" SRCDEST="$d/makepkg-src" LOGDEST="$d/makepkg-log"
+mkdir -p "$PKGDEST"
+exec makepkg --nodeps --noprogressbar "$@"
+)SH";
+
+void addAurPackage(const QString& root, const QString& name, const QStringList& depends)
+{
+    const QString dir = root + "/aur/" + name;
+    REQUIRE(QDir().mkpath(dir));
+    QString pkgbuild = QString("pkgname=%1\npkgver=1.0\npkgrel=1\npkgdesc='explorer pipeline test'\narch=(any)\n"
+                               "license=(MIT)\ndepends=(%2)\n"
+                               "package() {\n    install -Dm644 /dev/null \"$pkgdir/usr/share/%1/empty\"\n}\n")
+                           .arg(name, depends.join(' '));
+    QString srcinfo = QString("pkgbase = %1\n\tpkgdesc = explorer pipeline test\n\tpkgver = 1.0\n\tpkgrel = 1\n"
+                              "\tarch = any\n\tlicense = MIT\n")
+                          .arg(name);
+    for (const auto& dep : depends)
+    {
+        srcinfo += "\tdepends = " + dep + "\n";
+    }
+    srcinfo += "\npkgname = " + name + "\n";
+    writeFile(dir + "/PKGBUILD", pkgbuild.toUtf8());
+    writeFile(dir + "/.SRCINFO", srcinfo.toUtf8());
+}
+
+}  // namespace
+
+TEST_CASE("AurPipelineBackend builds AUR packages and installs them through the helper", "[integration][aur_pipeline]")
+{
+    if (QStandardPaths::findExecutable("makepkg").isEmpty())
+    {
+        SKIP("makepkg is not installed");
+    }
+    HelperFixture f;
+    const QString tools = f.path("tools");
+    REQUIRE(QDir().mkpath(tools));
+    writeFile(tools + "/git", fakeAurGit);
+    writeFile(tools + "/makepkg", makepkgWrapper);
+    for (const auto& tool : { "/git", "/makepkg" })
+    {
+        REQUIRE(QFile::setPermissions(tools + tool,
+                                      QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+    }
+    addAurPackage(tools, "explorer-itest-lib", { });
+    addAurPackage(tools, "explorer-itest-app", { "explorer-itest-lib>=1.0", "vim" });
+
+    // What the fake pacman "installed": -S targets, and the library once a
+    // built package went in (staged files have neutral names).
+    QSet<QString> installed { "glibc" };
+    AurPipelineServices services;
+    services.isSatisfiedLocally = [&installed](const QString& dep) { return installed.contains(dependencyName(dep)); };
+    services.findSyncSatisfier
+        = [](const QString& dep) { return dependencyName(dep) == "vim" ? QStringLiteral("vim") : QString(); };
+    services.refreshDatabases = [&installed, &f]()
+    {
+        for (const QStringList& call : f.pacmanCalls())
+        {
+            if (call.first() == "-S")
+            {
+                for (const auto& name : call.mid(call.indexOf("--") + 1))
+                {
+                    installed.insert(name);
+                }
+            }
+            else if (call.first() == "-U")
+            {
+                installed.insert("explorer-itest-lib");
+            }
+        }
+    };
+    services.lookupPackageBases = [](const QStringList& names, const AurPipelineServices::PackageBasesDone& done)
+    {
+        QHash<QString, QString> bases;
+        for (const auto& name : names)
+        {
+            if (name.startsWith("explorer-itest-"))
+            {
+                bases.insert(name, name);
+            }
+        }
+        QTimer::singleShot(0, [bases, done]() { done(bases, QString()); });
+    };
+    services.findAurUpdates = [](const AurPipelineServices::UpdatesDone& done)
+    { QTimer::singleShot(0, [done]() { done({ "explorer-itest-lib" }, QString()); }); };
+    services.buildJobConfig.gitProgram = tools + "/git";
+    services.buildJobConfig.makepkgProgram = tools + "/makepkg";
+    services.buildJobConfig.cacheRoot = f.path("cache");
+
+    // HelperClientOperations on the session bus (main() sets EXPLORER_HELPER_BUS).
+    auto* backend = new AurPipelineBackend(new HelperClientOperations(), services);
+    QStringList reviewed;
+    QObject context;
+    QObject::connect(backend,
+                     &AurPipelineBackend::reviewRequested,
+                     &context,
+                     [backend, &reviewed](const AurReview& review)
+                     {
+                         reviewed << review.pkgbase;
+                         backend->acceptReview(review.id);
+                     });
+    PackageManager& manager = PackageManager::instance();
+    manager.setAurBackend(backend);
+
+    {
+        ManagerEvents events;
+        manager.installPackage("explorer-itest-app", "aur");
+        REQUIRE(waitUntil([&events]() { return !events.completed.isEmpty() || !events.errors.isEmpty(); }, 120000));
+        INFO(events.output.toStdString());
+        REQUIRE(events.errors.isEmpty());
+        INFO(events.completed.first().second.toStdString());
+        REQUIRE(events.completed.first().first);
+        REQUIRE(reviewed == QStringList { "explorer-itest-lib", "explorer-itest-app" });
+
+        const QList<QStringList> calls = f.pacmanCalls();
+        REQUIRE(calls.size() == 3);
+        REQUIRE(calls[0] == QStringList { "-S", "--noconfirm", "--asdeps", "--", "vim" });
+        REQUIRE(calls[1].mid(0, 4) == QStringList { "-U", "--noconfirm", "--asdeps", "--" });
+        REQUIRE(calls[1].size() == 5);
+        REQUIRE(calls[2].mid(0, 3) == QStringList { "-U", "--noconfirm", "--" });
+        REQUIRE(calls[2].size() == 4);
+
+        // pacman got byte-identical copies of what makepkg built, in order.
+        const QString pkgdest = tools + "/pkgdest/";
+        const QStringList lib = QDir(pkgdest).entryList({ "explorer-itest-lib-1.0-1-any.pkg.tar*" });
+        const QStringList app = QDir(pkgdest).entryList({ "explorer-itest-app-1.0-1-any.pkg.tar*" });
+        REQUIRE(lib.size() == 1);
+        REQUIRE(app.size() == 1);
+        REQUIRE(readFile(f.path("staged"))
+                == QString("staged %1 700\nstaged %2 700\n")
+                       .arg(sha256(pkgdest + lib.first()), sha256(pkgdest + app.first()))
+                       .toUtf8());
+    }
+    {
+        // AUR-inclusive upgrade: pacman -Syu, then the AUR update. The
+        // package is already built, so makepkg's "already built" is reused.
+        ManagerEvents events;
+        reviewed.clear();
+        manager.updateAllPackages(PackageManager::UpgradeScope::IncludingAur);
+        REQUIRE(waitUntil([&events]() { return !events.completed.isEmpty() || !events.errors.isEmpty(); }, 120000));
+        INFO(events.output.toStdString());
+        REQUIRE(events.errors.isEmpty());
+        INFO(events.completed.first().second.toStdString());
+        REQUIRE(events.completed.first().first);
+        REQUIRE(reviewed == QStringList { "explorer-itest-lib" });
+        const QList<QStringList> calls = f.pacmanCalls();
+        REQUIRE(calls.size() == 5);
+        REQUIRE(calls[3] == QStringList { "-Syu", "--noconfirm" });
+        REQUIRE(calls[4].mid(0, 3) == QStringList { "-U", "--noconfirm", "--" });
+    }
     manager.setAurBackend(nullptr);
 }
 
