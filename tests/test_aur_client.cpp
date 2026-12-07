@@ -293,14 +293,3 @@ TEST_CASE("AurHelper::cancel suppresses the result", "[aur_client]")
     REQUIRE(TestApp::waitFor([&] { return second; }));
     REQUIRE(answered == 1);  // only the second request answered
 }
-
-TEST_CASE("AurHelper::checkAurUpdates (blocking) stops on request", "[aur_client]")
-{
-    TestApp::ensure();
-    FakeAur nam;
-    AurHelper aur(&nam, nullptr);
-    std::stop_source stop;
-    stop.request_stop();
-    // Already stopped: returns promptly with nothing, without waiting for an answer.
-    REQUIRE(aur.checkAurUpdates(stop.get_token()).isEmpty());
-}

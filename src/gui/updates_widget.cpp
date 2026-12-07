@@ -10,6 +10,7 @@
 #include <QMessageBox>
 #include <QStyle>
 #include <QTextCursor>
+#include <QtConcurrent>
 
 class UpdateItem : public QWidget
 {
@@ -115,9 +116,15 @@ UpdatesWidget::UpdatesWidget(QWidget* parent)
     , m_toggleLogButton(new QPushButton("Show Logs", this))
     , m_logWidget(new QWidget(this))
     , m_logViewer(new QTextEdit(this))
+    , m_repoScanWatcher(new QFutureWatcher<RepoScan>(this))
+    , m_aurHelper(new AurHelper(this))
 {
 
     setupUi();
+
+    connect(m_repoScanWatcher, &QFutureWatcher<RepoScan>::finished, this, &UpdatesWidget::onRepoScanFinished);
+    connect(m_aurHelper, &AurHelper::updatesChecked, this, &UpdatesWidget::onAurUpdatesChecked);
+    connect(m_aurHelper, &AurHelper::updatesCheckFailed, this, &UpdatesWidget::onAurUpdatesFailed);
 
     // Connect to PackageManager signals
     connect(&PackageManager::instance(), &PackageManager::operationStarted, this, &UpdatesWidget::onOperationStarted);
@@ -230,63 +237,110 @@ void UpdatesWidget::checkForUpdates()
 
     clearUpdates();
 
-    // Reassigning a running jthread auto-requests-stop and joins the
-    // previous one first, so a still-running check gets cancelled here
-    // rather than running concurrently with this one.
-    m_updateCheckThread = std::jthread(
-        [this](std::stop_token stopToken)
+    // A new generation: answers to a still-running previous check are dropped.
+    if (m_aurRequestId != 0)
+    {
+        m_aurHelper->cancel(m_aurRequestId);
+        m_aurRequestId = 0;
+    }
+    const quint64 generation = m_check.start();
+
+    // The libalpm part runs on a worker; the lambda owns copies of everything
+    // it uses, so it is safe even if this widget is gone when it finishes.
+    m_repoScanWatcher->setFuture(QtConcurrent::run(
+        [generation]()
         {
-            auto updates = AlpmWrapper::instance().getAvailableUpdates();
+            auto& alpm = AlpmWrapper::instance();
+            return RepoScan { generation, alpm.getAvailableUpdates(), alpm.getForeignPackages() };
+        }));
+}
 
-            // Also check AUR updates
-            AurHelper aurHelper;
-            auto aurUpdates = aurHelper.checkAurUpdates(stopToken);
-            updates.append(aurUpdates);
+void UpdatesWidget::onRepoScanFinished()
+{
+    const RepoScan scan = m_repoScanWatcher->result();
+    if (!m_check.setLocal(scan.generation, scan.updates))
+    {
+        return;  // superseded by a newer check
+    }
 
-            if (stopToken.stop_requested())
-            {
-                return;
-            }
+    m_aurRequestId = m_aurHelper->checkUpdates(scan.foreignPackages);
+}
 
-            QMetaObject::invokeMethod(
-                this,
-                [this, updates]()
-                {
-                    m_updates = updates;
-                    m_filteredUpdates = updates;
+void UpdatesWidget::onAurUpdatesChecked(quint64 requestId, const QVector<UpdateInfo>& updates)
+{
+    if (requestId != m_aurRequestId)
+    {
+        return;
+    }
+    m_aurRequestId = 0;
+    if (m_check.setRemote(m_check.generation(), updates))
+    {
+        applyCheckResults();
+    }
+}
 
-                    m_checkButton->setEnabled(true);
-                    m_checkButton->setText("Check for Updates");
+void UpdatesWidget::onAurUpdatesFailed(quint64 requestId, const QString& message)
+{
+    if (requestId != m_aurRequestId)
+    {
+        return;
+    }
+    m_aurRequestId = 0;
+    if (m_check.setRemoteFailed(m_check.generation(), message))
+    {
+        applyCheckResults();
+    }
+}
 
-                    if (updates.isEmpty())
-                    {
-                        m_statusLabel->setText("Your system is up to date!");
-                        m_countLabel->clear();
-                        m_searchInput->setEnabled(false);
-                    }
-                    else
-                    {
-                        m_statusLabel->hide();
-                        m_countLabel->setText(QString("%1 updates available").arg(updates.size()));
-                        m_updateAllButton->setEnabled(true);
-                        m_searchInput->setEnabled(true);
+void UpdatesWidget::applyCheckResults()
+{
+    const QVector<UpdateInfo> updates = m_check.results();
+    m_updates = updates;
+    m_filteredUpdates = updates;
 
-                        // Apply any existing search filter
-                        QString searchText = m_searchInput->text();
-                        if (!searchText.isEmpty())
-                        {
-                            filterUpdates(searchText);
-                        }
-                        else
-                        {
-                            displayUpdates(updates);
-                        }
-                    }
+    m_checkButton->setEnabled(true);
+    m_checkButton->setText("Check for Updates");
 
-                    spdlog::info("{}", (QString("Found %1 updates").arg(updates.size())).toStdString());
-                },
-                Qt::QueuedConnection);
-        });
+    // Repository updates are still shown when the AUR could not be reached.
+    const QString aurNotice = m_check.remoteFailed() ? tr("AUR unavailable: %1").arg(m_check.remoteError()) : QString();
+
+    if (updates.isEmpty())
+    {
+        m_statusLabel->setText(
+            aurNotice.isEmpty()
+                ? QStringLiteral("Your system is up to date!")
+                : tr("No repository updates found. AUR updates could not be checked.\n%1").arg(aurNotice));
+        m_countLabel->clear();
+        m_searchInput->setEnabled(false);
+    }
+    else
+    {
+        if (aurNotice.isEmpty())
+        {
+            m_statusLabel->hide();
+        }
+        else
+        {
+            m_statusLabel->setText(aurNotice);
+            m_statusLabel->show();
+        }
+        m_countLabel->setText(QString("%1 updates available").arg(updates.size()));
+        m_updateAllButton->setEnabled(true);
+        m_searchInput->setEnabled(true);
+
+        // Apply any existing search filter
+        QString searchText = m_searchInput->text();
+        if (!searchText.isEmpty())
+        {
+            filterUpdates(searchText);
+        }
+        else
+        {
+            displayUpdates(updates);
+        }
+    }
+
+    spdlog::info("{}", (QString("Found %1 updates").arg(updates.size())).toStdString());
 }
 
 void UpdatesWidget::displayUpdates(const QVector<UpdateInfo>& updates)

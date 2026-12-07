@@ -3,7 +3,6 @@
 #include "alpm_wrapper.h"
 #include "aur_rpc.h"
 #include <QDateTime>
-#include <QEventLoop>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -254,52 +253,4 @@ void AurHelper::finishBatch(quint64 requestId)
         emit searchReceived(requestId, batch.packages);
         break;
     }
-}
-
-QVector<UpdateInfo> AurHelper::checkAurUpdates(std::stop_token stopToken)
-{
-    QVector<UpdateInfo> updates;
-    QEventLoop loop;
-    quint64 id = 0;
-
-    connect(this,
-            &AurHelper::updatesChecked,
-            &loop,
-            [&](quint64 requestId, const QVector<UpdateInfo>& result)
-            {
-                if (requestId == id)
-                {
-                    updates = result;
-                    loop.quit();
-                }
-            });
-    connect(this,
-            &AurHelper::updatesCheckFailed,
-            &loop,
-            [&](quint64 requestId, const QString&)
-            {
-                if (requestId == id)
-                {
-                    loop.quit();
-                }
-            });
-
-    id = checkUpdates();
-
-    // Interrupts the request that's in flight, so cancellation is prompt even
-    // if the AUR RPC is slow or unreachable. request_stop() may come from
-    // another thread, hence the queued quit.
-    std::stop_callback stopCallback(
-        stopToken, [&loop]() { QMetaObject::invokeMethod(&loop, &QEventLoop::quit, Qt::QueuedConnection); });
-
-    loop.exec();
-
-    if (stopToken.stop_requested())
-    {
-        cancel(id);
-        spdlog::info("AUR update check cancelled");
-        return { };
-    }
-
-    return updates;
 }

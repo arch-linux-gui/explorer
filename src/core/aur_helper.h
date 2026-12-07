@@ -8,7 +8,6 @@
 #include <QNetworkReply>
 #include <QString>
 #include <QVector>
-#include <stop_token>
 
 /**
  * @brief Asynchronous client for the AUR RPC (v5).
@@ -54,12 +53,6 @@ public:
 
     // Aborts a requestInfo/requestSearch/checkUpdates request; no signal is emitted for it.
     void cancel(quint64 requestId);
-
-    // Deprecated: blocking wrapper around checkUpdates() for UpdatesWidget,
-    // which calls it on a std::jthread. Runs a local event loop until the
-    // answer arrives (failures give an empty list). stopToken aborts the
-    // in-flight request. New code should use checkUpdates() and the signals.
-    QVector<UpdateInfo> checkAurUpdates(std::stop_token stopToken = { });
 
     // Pure JSON -> PackageInfo mapping, exposed as a static so it can be unit
     // tested without a QNetworkAccessManager or a live AUR request.
