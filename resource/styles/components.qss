@@ -271,6 +271,13 @@ QLabel.status-msg-error {
     padding: 10px;
 }
 
+QLabel.review-warning {
+    color: #fbbf24;
+    border: 1px solid #fbbf24;
+    border-radius: 4px;
+    padding: 8px;
+}
+
 QLabel.settings-description {
     color: #a0a0a0;
     margin-bottom: 10px;

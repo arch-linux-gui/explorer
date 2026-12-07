@@ -2,6 +2,7 @@
 #define MAINWINDOW_H
 
 #include <QMainWindow>
+#include <QPointer>
 #include <QStackedWidget>
 #include <QTabWidget>
 #include <memory>
@@ -11,6 +12,9 @@ class SearchWidget;
 class InstalledWidget;
 class UpdatesWidget;
 class SettingsWidget;
+class AurPipelineBackend;
+class PkgbuildReviewDialog;
+struct AurReview;
 
 /**
  * @brief Main application window for Explorer.
@@ -32,6 +36,9 @@ private:
     void setupUi();
     void createMenuBar();
     void loadStyleSheet();
+    // Builds AUR packages in-app; PackageManager owns it.
+    void setupAurBackend();
+    void showPkgbuildReview(const AurReview& review);
 
     std::unique_ptr<QTabWidget> m_tabWidget;
 
@@ -41,6 +48,9 @@ private:
     InstalledWidget* m_installedWidget = nullptr;
     UpdatesWidget* m_updatesWidget = nullptr;
     SettingsWidget* m_settingsWidget = nullptr;
+
+    QPointer<AurPipelineBackend> m_aurBackend;
+    QPointer<PkgbuildReviewDialog> m_reviewDialog;
 };
 
 #endif  // MAINWINDOW_H
