@@ -660,13 +660,9 @@ void PackageDetailsDialog::onOperationOutput(const QString& output)
     cursor.movePosition(QTextCursor::End);
     m_logViewer->setTextCursor(cursor);
 
-    // Parse output for progress information
+    // Parse output for progress information. The widgets repaint on their own
+    // when control returns to the event loop.
     parseProgressOutput(output);
-
-    // Force UI update
-    m_progressLabel->repaint();
-    m_progressBar->repaint();
-    QCoreApplication::processEvents();
 }
 
 void PackageDetailsDialog::onOperationCompleted(bool success, const QString& message)
