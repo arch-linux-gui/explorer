@@ -6,6 +6,7 @@
 #include "../core/safe_link.h"
 #include "../utils/logging.h"
 #include "partial_upgrade_prompt.h"
+#include "plain_text_log.h"
 #include "transaction_preview_dialog.h"
 #include <QCoreApplication>
 #include <QDesktopServices>
@@ -706,7 +707,7 @@ void PackageDetailsDialog::onOperationOutput(const QString& output)
     }
 
     // Add to log viewer
-    m_logViewer->append(output.trimmed());
+    appendPlainText(m_logViewer, output.trimmed());
 
     // Auto-scroll to bottom
     QTextCursor cursor = m_logViewer->textCursor();

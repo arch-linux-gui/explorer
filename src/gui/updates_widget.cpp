@@ -5,6 +5,7 @@
 #include "../core/partial_upgrade.h"
 #include "../utils/logging.h"
 #include "partial_upgrade_prompt.h"
+#include "plain_text_log.h"
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QMessageBox>
@@ -548,7 +549,7 @@ void UpdatesWidget::onOperationStarted(const QString& message)
 
 void UpdatesWidget::onOperationOutput(const QString& output)
 {
-    m_logViewer->append(output);
+    appendPlainText(m_logViewer, output);
 
     // Auto-scroll to bottom
     auto cursor = m_logViewer->textCursor();
@@ -585,7 +586,7 @@ void UpdatesWidget::onOperationCompleted(bool success, const QString& message)
     hideProgress();
     m_cancelButton->hide();
     // The result, e.g. why an AUR build stopped; shown in the log.
-    m_logViewer->append(message);
+    appendPlainText(m_logViewer, message);
     if (!success && !m_logVisible)
     {
         toggleLogViewer();
