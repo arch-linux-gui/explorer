@@ -2,8 +2,7 @@
 #include "../utils/logging.h"
 #include <QDateTime>
 #include <QFile>
-#include <QTextStream>
-#include <algorithm>
+#include <utility>
 
 AlpmWrapper& AlpmWrapper::instance()
 {
@@ -30,27 +29,51 @@ bool AlpmWrapper::initialize()
         return true;
     }
 
+    m_useSystemConfig = true;
+    return initializeLocked();
+}
+
+bool AlpmWrapper::initialize(const AlpmConfig& config)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    releaseLocked();
+    m_useSystemConfig = false;
+    m_config = config;
+    return initializeLocked();
+}
+
+bool AlpmWrapper::initializeLocked()
+{
+    if (m_useSystemConfig)
+    {
+        m_config = readSystemConfig();
+    }
+
     alpm_errno_t err;
-    m_handle = alpm_initialize("/", "/var/lib/pacman", &err);
+    m_handle = alpm_initialize(m_config.rootDir.toUtf8().constData(), m_config.dbPath.toUtf8().constData(), &err);
 
     if (!m_handle)
     {
-        spdlog::error("{}", (QString("Failed to initialize ALPM: %1").arg(alpm_strerror(err))).toStdString());
+        spdlog::error("Failed to initialize ALPM (root {}, dbpath {}): {}",
+                      m_config.rootDir.toStdString(),
+                      m_config.dbPath.toStdString(),
+                      alpm_strerror(err));
         return false;
     }
 
-    // Register sync databases - read from enabled repositories
-    QStringList repos = getEnabledRepositories();
-    for (const auto& repo : repos)
+    // Register sync databases in pacman.conf order: the order decides which
+    // repository wins when several carry the same package.
+    for (const auto& repo : std::as_const(m_config.repositories))
     {
-        alpm_db_t* db = alpm_register_syncdb(m_handle, repo.toStdString().c_str(), ALPM_SIG_USE_DEFAULT);
+        alpm_db_t* db = alpm_register_syncdb(m_handle, repo.toUtf8().constData(), ALPM_SIG_USE_DEFAULT);
         if (!db)
         {
-            spdlog::warn("{}", (QString("Failed to register sync db: %1").arg(repo)).toStdString());
+            spdlog::warn("Failed to register sync db: {}", repo.toStdString());
         }
         else
         {
-            spdlog::info("{}", (QString("Registered sync db: %1").arg(repo)).toStdString());
+            spdlog::info("Registered sync db: {}", repo.toStdString());
         }
     }
 
@@ -64,7 +87,11 @@ bool AlpmWrapper::initialize()
 void AlpmWrapper::release()
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+    releaseLocked();
+}
 
+void AlpmWrapper::releaseLocked()
+{
     if (m_handle)
     {
         alpm_release(m_handle);
@@ -277,29 +304,31 @@ QVector<UpdateInfo> AlpmWrapper::getAvailableUpdates()
         auto* localPkg = static_cast<alpm_pkg_t*>(i->data);
         const char* pkgName = alpm_pkg_get_name(localPkg);
 
-        // Check each sync database for newer version
+        // pacman takes a package from the first sync database that has it,
+        // so only that one decides whether there is an update. A newer
+        // version in a later repository is never installed by -Syu.
         for (alpm_list_t* j = m_syncDbs; j; j = j->next)
         {
             auto* syncDb = static_cast<alpm_db_t*>(j->data);
             alpm_pkg_t* syncPkg = alpm_db_get_pkg(syncDb, pkgName);
 
-            if (syncPkg)
+            if (!syncPkg)
             {
-                int cmp = alpm_pkg_vercmp(alpm_pkg_get_version(syncPkg), alpm_pkg_get_version(localPkg));
-
-                if (cmp > 0)
-                {
-                    UpdateInfo update;
-                    update.name = QString::fromUtf8(pkgName);
-                    update.oldVersion = QString::fromUtf8(alpm_pkg_get_version(localPkg));
-                    update.newVersion = QString::fromUtf8(alpm_pkg_get_version(syncPkg));
-                    update.repository = QString::fromUtf8(alpm_db_get_name(syncDb));
-                    update.downloadSize = alpm_pkg_get_size(syncPkg);
-
-                    updates.push_back(std::move(update));
-                    break;
-                }
+                continue;
             }
+
+            if (alpm_pkg_vercmp(alpm_pkg_get_version(syncPkg), alpm_pkg_get_version(localPkg)) > 0)
+            {
+                UpdateInfo update;
+                update.name = QString::fromUtf8(pkgName);
+                update.oldVersion = QString::fromUtf8(alpm_pkg_get_version(localPkg));
+                update.newVersion = QString::fromUtf8(alpm_pkg_get_version(syncPkg));
+                update.repository = QString::fromUtf8(alpm_db_get_name(syncDb));
+                update.downloadSize = alpm_pkg_get_size(syncPkg);
+
+                updates.push_back(std::move(update));
+            }
+            break;
         }
     }
 
@@ -320,52 +349,20 @@ QStringList AlpmWrapper::convertDependList(alpm_list_t* deps)
     return result;
 }
 
-QStringList AlpmWrapper::getEnabledRepositories() const
+AlpmConfig AlpmWrapper::readSystemConfig()
 {
-    QStringList repos;
-
-    // Read /etc/pacman.conf to find enabled repositories
     QFile file("/etc/pacman.conf");
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
     {
-        spdlog::error("Failed to open /etc/pacman.conf");
-        // Return default repositories
-        return { "core", "extra" };
+        spdlog::error("Failed to open /etc/pacman.conf, using default databases");
+        AlpmConfig config;
+        config.repositories = { "core", "extra" };
+        return config;
     }
 
-    QTextStream in(&file);
-    while (!in.atEnd())
-    {
-        QString line = in.readLine().trimmed();
-
-        // Check for repository sections (not commented out)
-        if (line.startsWith("[") && line.endsWith("]") && !line.startsWith("#"))
-        {
-            QString repo = line.mid(1, line.length() - 2);
-
-            // Filter out non-repository sections
-            if (repo != "options" && repo != "testing" && repo != "core-testing" && repo != "extra-testing"
-                && repo != "multilib-testing")
-            {
-                repos.append(repo);
-            }
-        }
-    }
-
-    file.close();
-
-    // Ensure core and extra are always present
-    if (!repos.contains("core"))
-    {
-        repos.prepend("core");
-    }
-    if (!repos.contains("extra"))
-    {
-        repos.insert(1, "extra");
-    }
-
-    spdlog::info("{}", (QString("Enabled repositories: %1").arg(repos.join(", "))).toStdString());
-    return repos;
+    AlpmConfig config = parseAlpmConfig(QString::fromUtf8(file.readAll()));
+    spdlog::info("Enabled repositories: {}", config.repositories.join(", ").toStdString());
+    return config;
 }
 
 void AlpmWrapper::refreshDatabases()
@@ -378,19 +375,10 @@ void AlpmWrapper::refreshDatabases()
         return;
     }
 
-    // Release current handle
-    if (m_handle)
+    // Re-initialize under the same lock to pick up new repositories.
+    releaseLocked();
+    if (initializeLocked())
     {
-        alpm_release(m_handle);
-        m_handle = nullptr;
-        m_syncDbs = nullptr;
-        m_initialized = false;
+        spdlog::info("ALPM databases refreshed");
     }
-
-    // Re-initialize to pick up new repositories
-    m_mutex.unlock();
-    initialize();
-    m_mutex.lock();
-
-    spdlog::info("ALPM databases refreshed");
 }

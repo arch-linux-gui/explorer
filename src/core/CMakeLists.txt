@@ -2,6 +2,8 @@
 # dependency — kept pure Qt Core/Network so it stays usable headlessly and
 # stays a viable seam for a future ALPM mock backend (see PLAN.md 0.5.x).
 add_library(core STATIC
+    alpm_config.cpp
+    alpm_config.h
     alpm_wrapper.cpp
     alpm_wrapper.h
     aur_helper.cpp

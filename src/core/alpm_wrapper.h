@@ -2,6 +2,7 @@
 #define ALPM_WRAPPER_H
 
 #include "../utils/types.h"
+#include "alpm_config.h"
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -15,7 +16,8 @@
  * Memory Management:
  * - m_handle: Raw pointer to libalpm handle, manually managed via initialize()/release()
  * - m_syncDbs: Raw pointer to libalpm list, managed by libalpm internally
- * - Thread-safe via m_mutex
+ * - Thread-safe via m_mutex: every public method takes it once, and the
+ *   *Locked() helpers assume it is held.
  * 
  * Note: libalpm uses C-style memory management, so smart pointers are not
  * directly applicable to the alpm types.
@@ -33,7 +35,12 @@ public:
     AlpmWrapper(AlpmWrapper&&) = delete;
     AlpmWrapper& operator=(AlpmWrapper&&) = delete;
 
+    // Opens the databases described by /etc/pacman.conf (RootDir, DBPath and
+    // the repositories, in file order). Missing file: defaults plus core/extra.
     bool initialize();
+    // Opens the databases described by `config` instead; refreshDatabases()
+    // keeps using it. Lets tests point libalpm at a temporary root.
+    bool initialize(const AlpmConfig& config);
     void release();
     void refreshDatabases();
 
@@ -41,19 +48,26 @@ public:
     QVector<PackageInfo> getInstalledPackages();
     bool isPackageInstalled(const QString& packageName);
     PackageInfo getPackageInfo(const QString& packageName);
+    // For each installed package, the first sync DB that has it decides (as
+    // in pacman); an update is reported only if that version is newer.
     QVector<UpdateInfo> getAvailableUpdates();
 
 private:
     AlpmWrapper();
 
+    bool initializeLocked();
+    void releaseLocked();
+
     alpm_handle_t* m_handle = nullptr;
+    AlpmConfig m_config;
+    bool m_useSystemConfig = true;
     alpm_list_t* m_syncDbs = nullptr;
     std::mutex m_mutex;
     bool m_initialized = false;
 
     QStringList convertDependList(alpm_list_t* deps);
     void searchInDatabase(alpm_db_t* db, const QString& query, QVector<PackageInfo>& results);
-    QStringList getEnabledRepositories() const;
+    static AlpmConfig readSystemConfig();
 };
 
 #endif  // ALPM_WRAPPER_H

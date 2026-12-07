@@ -2,6 +2,7 @@
 # remain hard singletons touching real libalpm/pkexec and are not covered
 # here. A full ALPM mock backend is deferred to 0.5.x.
 add_executable(explorer_tests
+    test_alpm_wrapper.cpp
     test_aur_helper.cpp
     test_operation_outcome.cpp
     test_output_tail.cpp
