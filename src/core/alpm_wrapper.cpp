@@ -62,6 +62,14 @@ bool AlpmWrapper::initializeLocked()
         return false;
     }
 
+    for (const auto& dir : std::as_const(m_config.cacheDirs))
+    {
+        if (alpm_option_add_cachedir(m_handle, dir.toUtf8().constData()) != 0)
+        {
+            spdlog::warn("Failed to add cache dir {}: {}", dir.toStdString(), alpm_strerror(alpm_errno(m_handle)));
+        }
+    }
+
     // Register sync databases in pacman.conf order: the order decides which
     // repository wins when several carry the same package.
     for (const auto& repo : std::as_const(m_config.repositories))

@@ -71,6 +71,13 @@ AlpmConfig parseAlpmConfig(const QString& contents)
         {
             dbPath = value;
         }
+        else if (key == QLatin1String("CacheDir"))
+        {
+            for (const QString& dir : value.split(' ', Qt::SkipEmptyParts))
+            {
+                config.cacheDirs.append(withTrailingSlash(dir));
+            }
+        }
     }
 
     if (!rootDir.isEmpty())
@@ -84,6 +91,11 @@ AlpmConfig parseAlpmConfig(const QString& contents)
     else if (!rootDir.isEmpty())
     {
         config.dbPath = config.rootDir + QStringLiteral("var/lib/pacman/");
+    }
+
+    if (config.cacheDirs.isEmpty())
+    {
+        config.cacheDirs.append(QStringLiteral("/var/cache/pacman/pkg/"));
     }
 
     return config;

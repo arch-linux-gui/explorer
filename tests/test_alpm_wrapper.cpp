@@ -96,6 +96,7 @@ public:
         AlpmConfig config = m_config;
         config.rootDir = m_dir.path() + "/";
         config.dbPath = m_dir.path() + "/db/";
+        config.cacheDirs = { m_dir.path() + "/cache/" };
         return config;
     }
 
@@ -153,6 +154,13 @@ TEST_CASE("parseAlpmConfig defaults", "[alpm_config]")
     {
         const AlpmConfig config = parseAlpmConfig("[options]\nRootDir = /chroot\n");
         REQUIRE(config.dbPath == "/chroot/var/lib/pacman/");
+    }
+    SECTION("CacheDir may repeat; without one pacman's default is used")
+    {
+        REQUIRE(parseAlpmConfig("[options]\n").cacheDirs == QStringList { "/var/cache/pacman/pkg/" });
+        const AlpmConfig config
+            = parseAlpmConfig("[options]\nCacheDir = /a /b/\nCacheDir = /c\n[core]\nCacheDir = /nope\n");
+        REQUIRE(config.cacheDirs == QStringList { "/a/", "/b/", "/c/" });
     }
     SECTION("options in a repository section are ignored")
     {

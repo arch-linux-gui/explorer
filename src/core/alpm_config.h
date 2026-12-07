@@ -15,13 +15,16 @@ struct AlpmConfig
     QString rootDir = QStringLiteral("/");
     QString dbPath = QStringLiteral("/var/lib/pacman/");
     QStringList repositories;
+    // Package caches: a package already in one is not downloaded again,
+    // which the transaction preview's download size takes into account.
+    QStringList cacheDirs;
 };
 
 // Pure parser for pacman.conf contents (Include files are not followed; they
 // only carry Server lines, which reading the local databases doesn't need).
 // Every section other than [options] is a repository, in file order, without
 // duplicates. When DBPath is unset it defaults to <RootDir>/var/lib/pacman/,
-// as in pacman.
+// as in pacman. CacheDir may repeat; without one it is /var/cache/pacman/pkg/.
 [[nodiscard]] AlpmConfig parseAlpmConfig(const QString& contents);
 
 #endif  // ALPM_CONFIG_H
