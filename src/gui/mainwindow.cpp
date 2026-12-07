@@ -100,6 +100,7 @@ void MainWindow::createMenuBar()
     refreshAction->setShortcut(QKeySequence::Refresh);
     connect(refreshAction,
             &QAction::triggered,
+            this,
             [this]()
             {
                 int currentIndex = m_tabWidget->currentIndex();
@@ -134,6 +135,7 @@ void MainWindow::createMenuBar()
     auto* aboutAction = new QAction("&About", this);
     connect(aboutAction,
             &QAction::triggered,
+            this,
             [this]()
             {
                 QMessageBox::about(this,
