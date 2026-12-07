@@ -41,6 +41,12 @@ struct Command
 // Full system upgrade, including AUR packages when useAurHelper is set.
 [[nodiscard]] Command upgradeAll(bool useAurHelper);
 
+// Ask a root-owned process (our own pkexec'd child, which pkexec replaced
+// with pacman in place, keeping the PID) to stop: `pkexec kill -s INT -- pid`.
+// SIGINT, never SIGKILL: pacman ignores it during the commit phase, so it
+// cannot leave a half-applied transaction. pid must be > 1.
+[[nodiscard]] Command interruptAsRoot(qint64 pid);
+
 }  // namespace PackageCommands
 
 #endif  // PACKAGE_COMMANDS_H

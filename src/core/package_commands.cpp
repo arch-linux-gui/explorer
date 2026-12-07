@@ -51,4 +51,9 @@ Command upgradeAll(bool useAurHelper)
     return { "pkexec", { "pacman", "-Syu", "--noconfirm" } };
 }
 
+Command interruptAsRoot(qint64 pid)
+{
+    return { "pkexec", { "kill", "-s", "INT", "--", QString::number(pid) } };
+}
+
 }  // namespace PackageCommands

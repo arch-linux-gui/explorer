@@ -56,7 +56,7 @@ TEST_CASE("PackageCommands never go through a shell", "[package_commands]")
     const QList<PackageCommands::Command> commands = {
         PackageCommands::install("firefox", false), PackageCommands::install("yay-bin", true),
         PackageCommands::uninstall("firefox"),      PackageCommands::upgradeAll(false),
-        PackageCommands::upgradeAll(true),
+        PackageCommands::upgradeAll(true),          PackageCommands::interruptAsRoot(1234),
     };
 
     for (const auto& command : commands)
@@ -107,4 +107,13 @@ TEST_CASE("PackageCommands upgradeAll without a helper is a full pacman upgrade"
     const auto command = PackageCommands::upgradeAll(false);
     CHECK(command.program == "pkexec");
     CHECK(command.arguments == QStringList { "pacman", "-Syu", "--noconfirm" });
+}
+
+TEST_CASE("PackageCommands interruptAsRoot sends SIGINT to one PID", "[package_commands]")
+{
+    const auto command = PackageCommands::interruptAsRoot(4242);
+    CHECK(command.program == "pkexec");
+    CHECK(command.arguments == QStringList { "kill", "-s", "INT", "--", "4242" });
+    CHECK_FALSE(command.arguments.contains("KILL"));
+    CHECK_FALSE(command.arguments.contains("-9"));
 }

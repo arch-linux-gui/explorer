@@ -288,18 +288,17 @@ void SettingsWidget::createMaintenanceSettings()
     // Cancel running process section
     auto* cancelProcessLayout = new QHBoxLayout();
 
-    auto* cancelProcessLabel = new QLabel("Kill Running Process:", this);
+    auto* cancelProcessLabel = new QLabel(tr("Cancel Running Operation:"), this);
     cancelProcessLabel->setProperty("class", "settings-section-label");
     cancelProcessLayout->addWidget(cancelProcessLabel);
 
     cancelProcessLayout->addStretch();
 
-    m_cancelProcessButton = new QPushButton("Kill Process", this);
+    m_cancelProcessButton = new QPushButton(tr("Cancel Operation"), this);
     m_cancelProcessButton->setMinimumWidth(150);
-    m_cancelProcessButton->setToolTip(
-        "Kill any running package operation (install, uninstall, update).\n"
-        "Use this if an operation is stuck or taking too long.\n"
-        "This is different from removing the lock file - it actually stops the running process.");
+    m_cancelProcessButton->setToolTip(tr("Cancel the install, uninstall or update that Explorer is running.\n"
+                                         "Use this if an operation is stuck or taking too long.\n"
+                                         "Other pacman or AUR helper processes on the system are not affected."));
     connect(m_cancelProcessButton, &QPushButton::clicked, this, &SettingsWidget::onCancelProcessClicked);
     cancelProcessLayout->addWidget(m_cancelProcessButton);
 
@@ -307,8 +306,9 @@ void SettingsWidget::createMaintenanceSettings()
 
     // Cancel process info
     auto* cancelInfoLabel
-        = new QLabel("Use this to kill process which is stuck at installation, uninstallation, or update.\n"
-                     "This is useful when you see 'Another operation is already in progress' and want to stop it.",
+        = new QLabel(tr("Use this to stop an Explorer operation that is stuck at installation, uninstallation, or "
+                        "update.\nThis is useful when you see 'Another operation is already in progress' and want to "
+                        "stop it."),
                      this);
     cancelInfoLabel->setWordWrap(true);
     cancelInfoLabel->setProperty("class", "settings-help-text");
@@ -1140,21 +1140,21 @@ void SettingsWidget::onCancelProcessClicked()
     if (!PackageManager::instance().isOperationRunning())
     {
         QMessageBox::information(this,
-                                 "No Process Running",
-                                 "There is no package operation currently running.\n"
-                                 "Nothing to kill.");
+                                 tr("No Operation Running"),
+                                 tr("There is no package operation currently running.\n"
+                                    "Nothing to cancel."));
         return;
     }
 
     // Show confirmation dialog
     QMessageBox msgBox(this);
     msgBox.setIcon(QMessageBox::Warning);
-    msgBox.setWindowTitle("Kill Running Process");
-    msgBox.setText("Are you sure you want to kill the running package operation?");
-    msgBox.setInformativeText("This will stop the current installation, uninstallation, or update process.\n\n"
-                              "WARNING: Killing a package operation may leave your system in an inconsistent state.\n"
-                              "You may need to run the operation again to complete it properly.\n\n"
-                              "It's recommended to only kill operation if the process is truly stuck or unresponsive.");
+    msgBox.setWindowTitle(tr("Cancel Running Operation"));
+    msgBox.setText(tr("Are you sure you want to cancel the running package operation?"));
+    msgBox.setInformativeText(
+        tr("Explorer asks only its own operation to stop; other package managers are not touched. "
+           "If pacman is already applying changes it finishes that step first, so the system is not left "
+           "half-updated.\n\nCancelling a root operation may ask for your password again."));
     msgBox.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
     msgBox.setDefaultButton(QMessageBox::No);
 
@@ -1163,26 +1163,15 @@ void SettingsWidget::onCancelProcessClicked()
         return;
     }
 
-    m_statusLabel->setText("Killing running process...");
+    // The result (cancelled, or completed because it was too far along) is
+    // reported by PackageManager::operationCompleted when the process exits.
+    m_statusLabel->setText(tr("Cancellation requested..."));
     m_statusLabel->setProperty("class", "status-msg-info");
     m_statusLabel->style()->unpolish(m_statusLabel);
     m_statusLabel->style()->polish(m_statusLabel);
     m_statusLabel->show();
 
-    // Cancel the operation
     PackageManager::instance().cancelRunningOperation();
 
-    m_statusLabel->setText("Process killed successfully!");
-    m_statusLabel->setProperty("class", "status-msg-success");
-    m_statusLabel->style()->unpolish(m_statusLabel);
-    m_statusLabel->style()->polish(m_statusLabel);
-    m_statusLabel->show();
-
-    spdlog::info("User killed running package operation from settings");
-
-    QMessageBox::information(this,
-                             "Process Killed",
-                             "The running package operation has been killed.\n\n"
-                             "If you were in the middle of installing or updating a package, "
-                             "you may need to run the operation again to complete it.");
+    spdlog::info("User requested cancellation of the running package operation from settings");
 }
