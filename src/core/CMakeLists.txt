@@ -10,6 +10,8 @@ add_library(core STATIC
     aur_build_job.h
     alpm_wrapper.cpp
     alpm_wrapper.h
+    atomic_file.cpp
+    atomic_file.h
     aur_helper.cpp
     aur_helper.h
     aur_rpc.cpp
@@ -24,6 +26,8 @@ add_library(core STATIC
     package_manager.h
     pacman_conf.cpp
     pacman_conf.h
+    pacman_conf_edit.cpp
+    pacman_conf_edit.h
     partial_upgrade.cpp
     partial_upgrade.h
     progress_parser.cpp
