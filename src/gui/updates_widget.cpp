@@ -60,7 +60,9 @@ public:
 
         auto* updateButton = new QPushButton("Update", this);
         updateButton->setMinimumWidth(100);
-        connect(updateButton, &QPushButton::clicked, [this]() { emit updateRequested(m_info.name); });
+        // Pass the whole UpdateInfo: the repository decides whether this goes
+        // to pacman or to the AUR helper.
+        connect(updateButton, &QPushButton::clicked, this, [this]() { emit updateRequested(m_info); });
         layout->addWidget(updateButton);
 
         setLayout(layout);
@@ -68,7 +70,7 @@ public:
     }
 
 signals:
-    void updateRequested(const QString& packageName);
+    void updateRequested(const UpdateInfo& info);
 
 private:
     UpdateInfo m_info;
@@ -363,16 +365,16 @@ void UpdatesWidget::onUpdateAll()
     }
 }
 
-void UpdatesWidget::onUpdateSingle(const QString& packageName)
+void UpdatesWidget::onUpdateSingle(const UpdateInfo& info)
 {
     auto reply = QMessageBox::question(this,
                                        "Update Package",
-                                       QString("Are you sure you want to update %1?").arg(packageName),
+                                       QString("Are you sure you want to update %1?").arg(info.name),
                                        QMessageBox::Yes | QMessageBox::No);
 
     if (reply == QMessageBox::Yes)
     {
-        PackageManager::instance().updatePackage(packageName);
+        PackageManager::instance().updatePackage(info.name, info.repository);
     }
 }
 
