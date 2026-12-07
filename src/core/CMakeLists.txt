@@ -1,5 +1,6 @@
-# Core logic: libalpm wrapper, AUR client, package operations. No Qt Widgets
-# dependency — kept pure Qt Core/Network so it stays usable headlessly and
+# Core logic: libalpm wrapper, AUR client, package operations, the
+# explorer-helper D-Bus client. No Qt Widgets dependency — kept pure Qt
+# Core/Network/DBus so it stays usable headlessly and
 # stays a viable seam for a future ALPM mock backend (see PLAN.md 0.5.x).
 add_library(core STATIC
     alpm_config.cpp
@@ -13,6 +14,9 @@ add_library(core STATIC
     atomic_file.cpp
     atomic_file.h
     combined_request.h
+    helper_client.cpp
+    helper_client.h
+    helper_dbus.h
     aur_helper.cpp
     aur_helper.h
     aur_rpc.cpp
@@ -48,6 +52,7 @@ target_link_libraries(core
     PUBLIC
         Qt6::Core
         Qt6::Network
+        Qt6::DBus
         ${ALPM_LIBRARIES}
         utils
 )

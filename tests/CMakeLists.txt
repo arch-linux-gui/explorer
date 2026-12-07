@@ -9,6 +9,7 @@ add_executable(explorer_tests
     test_aur_dependency_plan.cpp
     test_aur_helper.cpp
     test_aur_rpc.cpp
+    test_helper_client.cpp
     test_operation_outcome.cpp
     test_output_tail.cpp
     test_package_commands.cpp

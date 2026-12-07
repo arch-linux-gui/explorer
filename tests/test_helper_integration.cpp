@@ -1,4 +1,5 @@
-// End-to-end test of explorer-helper on a private session bus.
+// End-to-end test of explorer-helper, and of its client HelperClient, on a
+// private session bus.
 //
 // Run by CTest under dbus-run-session. This process plays three roles on
 // that bus: a stub polkit authority (allow/deny/hold configurable; it checks
@@ -6,6 +7,7 @@
 // and a second client that must not see the first one's signals. The helper
 // runs with --session-bus and a fake pacman script that logs its argv, so
 // nothing here touches the host's pacman, /etc or the system bus.
+#include "../src/core/helper_client.h"
 #include "../src/core/helper_dbus.h"
 #include "../src/core/pacman_conf.h"
 
@@ -24,6 +26,7 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -782,6 +785,268 @@ TEST_CASE("The helper exits when idle", "[integration]")
     REQUIRE(exited);
     REQUIRE(helper.exitStatus() == QProcess::NormalExit);
     REQUIRE(helper.exitCode() == 0);
+}
+
+// ---------------------------------------------------------------------------
+// HelperClient (core/helper_client.h) against the real helper
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+// Records everything a HelperClient emits.
+struct ClientEvents
+{
+    explicit ClientEvents(HelperClient& client)
+    {
+        QObject::connect(&client,
+                         &HelperClient::operationStarted,
+                         &context,
+                         [this](HelperClient::RequestId request, const QString& id) { started[request] = id; });
+        QObject::connect(&client,
+                         &HelperClient::operationOutput,
+                         &context,
+                         [this](const QString& id, const QString& line) { outputs << OutputSignal { id, line }; });
+        QObject::connect(&client,
+                         &HelperClient::operationFinished,
+                         &context,
+                         [this](const QString& id, bool success, const QString& message)
+                         { finished << FinishedSignal { id, success, message }; });
+        QObject::connect(&client,
+                         &HelperClient::requestFailed,
+                         &context,
+                         [this](HelperClient::RequestId request, HelperClient::RequestError error, const QString& text)
+                         {
+                             failed[request] = error;
+                             failureText[request] = text;
+                         });
+        QObject::connect(&client,
+                         &HelperClient::cancelAccepted,
+                         &context,
+                         [this](HelperClient::RequestId request) { cancelled << request; });
+        QObject::connect(&client,
+                         &HelperClient::staleLockChecked,
+                         &context,
+                         [this](HelperClient::RequestId request, bool removed) { lockResults[request] = removed; });
+    }
+
+    QString waitStarted(HelperClient::RequestId request)
+    {
+        REQUIRE(waitUntil([this, request]() { return started.contains(request) || failed.contains(request); }));
+        INFO(failureText.value(request).toStdString());
+        REQUIRE(started.contains(request));
+        return started.value(request);
+    }
+
+    HelperClient::RequestError waitFailed(HelperClient::RequestId request)
+    {
+        REQUIRE(waitUntil([this, request]() { return started.contains(request) || failed.contains(request); }));
+        REQUIRE(failed.contains(request));
+        return failed.value(request);
+    }
+
+    FinishedSignal waitFinished(const QString& id)
+    {
+        const auto find = [this, &id]() -> const FinishedSignal*
+        {
+            for (const FinishedSignal& signal : finished)
+            {
+                if (signal.operationId == id)
+                {
+                    return &signal;
+                }
+            }
+            return nullptr;
+        };
+        REQUIRE(waitUntil([&find]() { return find() != nullptr; }));
+        return *find();
+    }
+
+    QStringList lines(const QString& id) const
+    {
+        QStringList result;
+        for (const OutputSignal& signal : outputs)
+        {
+            if (signal.operationId == id)
+            {
+                result << signal.line;
+            }
+        }
+        return result;
+    }
+
+    QObject context;
+    QHash<HelperClient::RequestId, QString> started;
+    QList<OutputSignal> outputs;
+    QList<FinishedSignal> finished;
+    QHash<HelperClient::RequestId, HelperClient::RequestError> failed;
+    QHash<HelperClient::RequestId, QString> failureText;
+    QList<HelperClient::RequestId> cancelled;
+    QHash<HelperClient::RequestId, bool> lockResults;
+};
+
+}  // namespace
+
+TEST_CASE("HelperClient: no helper on the bus means not installed", "[integration][helper_client]")
+{
+    // No activation file on this private bus, as on a system without the
+    // helper installed: the bus answers ServiceUnknown.
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    REQUIRE(waitUntil([&bus]() { return !bus.interface()->isServiceRegistered(HelperDBus::serviceName).value(); }));
+
+    HelperClient client(bus);
+    ClientEvents events(client);
+    const auto request = client.install({ "vim" });
+    REQUIRE(events.waitFailed(request) == HelperClient::RequestError::NotInstalled);
+    REQUIRE(events.failureText.value(request).contains("explorer-helper is not installed"));
+}
+
+TEST_CASE("HelperClient: EXPLORER_HELPER_BUS selects the session bus", "[integration][helper_client]")
+{
+    qputenv("EXPLORER_HELPER_BUS", "session");
+    CHECK(HelperClient::defaultConnection().name() == QDBusConnection::sessionBus().name());
+    qunsetenv("EXPLORER_HELPER_BUS");
+    CHECK(HelperClient::defaultConnection().name() == QDBusConnection::systemBus().name());
+}
+
+TEST_CASE("HelperClient: install, remove and upgrade report output and results", "[integration][helper_client]")
+{
+    HelperFixture f;
+    HelperClient client(f.client->connection());
+    ClientEvents events(client);
+
+    const QString install = events.waitStarted(client.install({ "vim", "git" }));
+    const FinishedSignal installed = events.waitFinished(install);
+    REQUIRE(installed.success);
+    REQUIRE(events.lines(install) == QStringList { "fake pacman: line 1", "fake pacman: line 2" });
+    REQUIRE_FALSE(client.hasActiveOperation());
+
+    REQUIRE(events.waitFinished(events.waitStarted(client.install({ "dep" }, true))).success);
+    REQUIRE(events.waitFinished(events.waitStarted(client.remove({ "vlc" }))).success);
+    REQUIRE(events.waitFinished(events.waitStarted(client.remove({ "vlc" }, true))).success);
+    REQUIRE(events.waitFinished(events.waitStarted(client.upgrade())).success);
+    REQUIRE(f.pacmanCalls()
+            == QList<QStringList> { { "-S", "--noconfirm", "--", "vim", "git" },
+                                    { "-S", "--noconfirm", "--asdeps", "--", "dep" },
+                                    { "-Rs", "--noconfirm", "--", "vlc" },
+                                    { "-Rdd", "--noconfirm", "--", "vlc" },
+                                    { "-Syu", "--noconfirm" } });
+    REQUIRE(f.polkit.requests.size() == 5);
+    REQUIRE(f.polkit.requests.first().subjectName == f.client->uniqueName());
+
+    writeFile(f.path("exitcode"), "1\n");
+    const FinishedSignal failed = events.waitFinished(events.waitStarted(client.install({ "vim" })));
+    REQUIRE_FALSE(failed.success);
+    REQUIRE(failed.message.contains("exited with code 1"));
+}
+
+TEST_CASE("HelperClient: refusals arrive as requestFailed with a clear error", "[integration][helper_client]")
+{
+    HelperFixture f;
+    HelperClient client(f.client->connection());
+    ClientEvents events(client);
+
+    REQUIRE(events.waitFailed(client.install({ "--config=x" })) == HelperClient::RequestError::InvalidArgument);
+    REQUIRE(events.waitFailed(client.setRepositoryEnabled("core", false))
+            == HelperClient::RequestError::InvalidArgument);
+
+    f.polkit.mode = PolkitStub::Mode::Deny;
+    const auto denied = client.upgrade();
+    REQUIRE(events.waitFailed(denied) == HelperClient::RequestError::NotAuthorized);
+    REQUIRE(events.failureText.value(denied).contains("Authorization"));
+    REQUIRE(f.pacmanCalls().isEmpty());
+    REQUIRE(events.finished.isEmpty());
+}
+
+TEST_CASE("HelperClient: busy, cancel, and other clients' operations", "[integration][helper_client]")
+{
+    HelperFixture f;
+    // Two clients on one connection: each sees only its own operations.
+    HelperClient client(f.client->connection());
+    HelperClient sibling(f.client->connection());
+    ClientEvents events(client);
+    ClientEvents siblingEvents(sibling);
+
+    writeFile(f.path("hold"), "");
+    const QString id = events.waitStarted(client.install({ "vim" }));
+    REQUIRE(waitUntil([&events, &id]() { return events.lines(id).size() == 2; }));
+    REQUIRE(client.hasActiveOperation());
+    REQUIRE(client.ownsOperation(id));
+    REQUIRE_FALSE(sibling.ownsOperation(id));
+
+    const auto busy = sibling.upgrade();
+    REQUIRE(siblingEvents.waitFailed(busy) == HelperClient::RequestError::Busy);
+    REQUIRE(siblingEvents.failureText.value(busy).contains("Another package operation is already running"));
+
+    // The sibling may not cancel an operation it did not start.
+    REQUIRE(siblingEvents.waitFailed(sibling.cancel("no-such-id")) == HelperClient::RequestError::InvalidArgument);
+
+    const auto cancel = client.cancel(id);
+    REQUIRE(waitUntil([&events, cancel]() { return events.cancelled.contains(cancel); }));
+    const FinishedSignal finished = events.waitFinished(id);
+    REQUIRE_FALSE(finished.success);
+    REQUIRE(finished.message.contains("cancelled"));
+    REQUIRE_FALSE(client.hasActiveOperation());
+
+    REQUIRE(siblingEvents.outputs.isEmpty());
+    REQUIRE(siblingEvents.finished.isEmpty());
+}
+
+TEST_CASE("HelperClient: repositories and the stale lock", "[integration][helper_client]")
+{
+    HelperFixture f;
+    HelperClient client(f.client->connection());
+    ClientEvents events(client);
+
+    REQUIRE(events.waitFinished(events.waitStarted(client.setRepositoryEnabled("multilib", true))).success);
+    REQUIRE(PacmanConf::isMultilibEnabled(QString::fromUtf8(readFile(f.path("pacman.conf")))));
+    REQUIRE(f.polkit.requests.last().actionId == HelperDBus::actionConfigureRepositories);
+
+    writeFile(f.path("db/db.lck"), "");
+    const auto lock = client.removeStaleLock();
+    REQUIRE(waitUntil([&events, lock]() { return events.lockResults.contains(lock); }));
+    REQUIRE(events.lockResults.value(lock));
+    REQUIRE_FALSE(QFile::exists(f.path("db/db.lck")));
+
+    const auto noLock = client.removeStaleLock();
+    REQUIRE(waitUntil([&events, noLock]() { return events.lockResults.contains(noLock); }));
+    REQUIRE_FALSE(events.lockResults.value(noLock));
+}
+
+TEST_CASE("HelperClient: InstallBuilt passes package files", "[integration][helper_client]")
+{
+    HelperFixture f;
+    HelperClient client(f.client->connection());
+    ClientEvents events(client);
+
+    const QString package = buildPackage(f.path("build"));
+    const int fd = ::open(QFile::encodeName(package).constData(), O_RDONLY | O_CLOEXEC);
+    REQUIRE(fd >= 0);
+    const auto request = client.installBuilt({ QDBusUnixFileDescriptor(fd) }, true);
+    ::close(fd);
+    const FinishedSignal finished = events.waitFinished(events.waitStarted(request));
+    INFO(finished.message.toStdString());
+    REQUIRE(finished.success);
+    REQUIRE(f.pacmanCalls().size() == 1);
+    REQUIRE(f.pacmanCalls().first().mid(0, 4) == QStringList { "-U", "--noconfirm", "--asdeps", "--" });
+}
+
+TEST_CASE("HelperClient: a helper that dies mid-operation fails the operation", "[integration][helper_client]")
+{
+    HelperFixture f;
+    HelperClient client(f.client->connection());
+    ClientEvents events(client);
+
+    writeFile(f.path("hold"), "");
+    const QString id = events.waitStarted(client.install({ "vim" }));
+    REQUIRE(waitUntil([&events, &id]() { return events.lines(id).size() == 2; }));
+
+    f.helper().kill();  // our own test child
+    REQUIRE(f.helper().waitForFinished(5000));
+    const FinishedSignal finished = events.waitFinished(id);
+    REQUIRE_FALSE(finished.success);
+    REQUIRE(finished.message.contains("stopped unexpectedly"));
+    REQUIRE_FALSE(client.hasActiveOperation());
 }
 
 int main(int argc, char* argv[])
