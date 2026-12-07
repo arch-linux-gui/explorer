@@ -109,7 +109,13 @@ PackageInfo AurHelper::parseAurPackage(const QJsonObject& obj)
 
 quint64 AurHelper::requestInfo(const QStringList& names)
 {
-    return startBatch(names, { }, false);
+    return startBatch(AurRpc::infoUrls(names), { }, BatchKind::Info);
+}
+
+quint64 AurHelper::requestSearch(const QString& query)
+{
+    spdlog::debug("Searching AUR for: {}", query.toStdString());
+    return startBatch({ AurRpc::searchUrl(query) }, { }, BatchKind::Search);
 }
 
 quint64 AurHelper::checkUpdates()
@@ -125,7 +131,7 @@ quint64 AurHelper::checkUpdates(const QVector<PackageInfo>& foreignPackages)
     {
         names.append(pkg.name);
     }
-    return startBatch(names, foreignPackages, true);
+    return startBatch(AurRpc::infoUrls(names), foreignPackages, BatchKind::Updates);
 }
 
 void AurHelper::cancel(quint64 requestId)
@@ -144,15 +150,14 @@ void AurHelper::cancel(quint64 requestId)
     }
 }
 
-quint64 AurHelper::startBatch(const QStringList& names, const QVector<PackageInfo>& installed, bool forUpdates)
+quint64 AurHelper::startBatch(const QList<QUrl>& urls, const QVector<PackageInfo>& installed, BatchKind kind)
 {
     const quint64 id = m_nextRequestId++;
     Batch& batch = m_batches[id];
     batch.installed = installed;
-    batch.forUpdates = forUpdates;
+    batch.kind = kind;
 
-    const QList<QUrl> urls = AurRpc::infoUrls(names);
-    spdlog::debug("AUR info for {} packages in {} requests", names.size(), urls.size());
+    spdlog::debug("AUR request {} in {} parts", id, urls.size());
 
     for (const auto& url : urls)
     {
@@ -201,16 +206,20 @@ void AurHelper::onBatchReplyFinished(quint64 requestId, QNetworkReply* reply)
 
     if (!failure.isEmpty())
     {
-        const bool forUpdates = it->forUpdates;
+        const BatchKind kind = it->kind;
         cancel(requestId);
-        spdlog::error("AUR info request failed: {}", failure.toStdString());
-        if (forUpdates)
+        spdlog::error("AUR request failed: {}", failure.toStdString());
+        switch (kind)
         {
-            emit updatesCheckFailed(requestId, failure);
-        }
-        else
-        {
+        case BatchKind::Info:
             emit infoFailed(requestId, failure);
+            break;
+        case BatchKind::Updates:
+            emit updatesCheckFailed(requestId, failure);
+            break;
+        case BatchKind::Search:
+            emit searchFailed(requestId, failure);
+            break;
         }
         return;
     }
@@ -232,13 +241,18 @@ void AurHelper::finishBatch(quint64 requestId)
     const Batch batch = std::move(*it);
     m_batches.erase(it);
 
-    if (batch.forUpdates)
+    switch (batch.kind)
     {
-        emit updatesChecked(requestId, AurRpc::findUpdates(batch.installed, batch.packages));
-    }
-    else
-    {
+    case BatchKind::Info:
         emit infoReceived(requestId, batch.packages);
+        break;
+    case BatchKind::Updates:
+        emit updatesChecked(requestId, AurRpc::findUpdates(batch.installed, batch.packages));
+        break;
+    case BatchKind::Search:
+        spdlog::info("Found {} AUR packages", batch.packages.size());
+        emit searchReceived(requestId, batch.packages);
+        break;
     }
 }
 

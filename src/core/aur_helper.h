@@ -33,6 +33,10 @@ public:
 
     // Results: searchCompleted or error.
     void searchPackages(const QString& query);
+    // Like searchPackages(), but answered with this request's id, so a caller
+    // can drop answers to searches it has since replaced (or cancel() them).
+    // Results: searchReceived(id, ...) or searchFailed(id, ...).
+    quint64 requestSearch(const QString& query);
     // Single-package info. Results: packageInfoReceived or error.
     void getPackageInfo(const QString& packageName);
 
@@ -48,7 +52,7 @@ public:
     quint64 checkUpdates();
     quint64 checkUpdates(const QVector<PackageInfo>& foreignPackages);
 
-    // Aborts a requestInfo/checkUpdates request; no signal is emitted for it.
+    // Aborts a requestInfo/requestSearch/checkUpdates request; no signal is emitted for it.
     void cancel(quint64 requestId);
 
     // Deprecated: blocking wrapper around checkUpdates() for UpdatesWidget,
@@ -70,21 +74,30 @@ signals:
     void infoFailed(quint64 requestId, const QString& message);
     void updatesChecked(quint64 requestId, const QVector<UpdateInfo>& updates);
     void updatesCheckFailed(quint64 requestId, const QString& message);
+    void searchReceived(quint64 requestId, const QVector<PackageInfo>& results);
+    void searchFailed(quint64 requestId, const QString& message);
 
 private slots:
     void onSearchFinished();
     void onPackageInfoFinished();
 
 private:
+    enum class BatchKind
+    {
+        Info,
+        Updates,
+        Search
+    };
+
     struct Batch
     {
         QList<QNetworkReply*> replies;  // still in flight
         QVector<PackageInfo> packages;
         QVector<PackageInfo> installed;  // for update checks
-        bool forUpdates = false;
+        BatchKind kind = BatchKind::Info;
     };
 
-    quint64 startBatch(const QStringList& names, const QVector<PackageInfo>& installed, bool forUpdates);
+    quint64 startBatch(const QList<QUrl>& urls, const QVector<PackageInfo>& installed, BatchKind kind);
     void onBatchReplyFinished(quint64 requestId, QNetworkReply* reply);
     void finishBatch(quint64 requestId);
 

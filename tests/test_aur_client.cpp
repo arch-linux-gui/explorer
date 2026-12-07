@@ -186,6 +186,62 @@ TEST_CASE("AurHelper reports RPC and network failures", "[aur_client]")
     REQUIRE_FALSE(received);
 }
 
+TEST_CASE("AurHelper::requestSearch answers with its request id", "[aur_client]")
+{
+    TestApp::ensure();
+    FakeAur nam;
+    AurHelper aur(&nam, nullptr);
+    QVector<PackageInfo> results;
+    QString failure;
+    quint64 answeredId = 0;
+    QObject::connect(&aur,
+                     &AurHelper::searchReceived,
+                     &aur,
+                     [&](quint64 id, const QVector<PackageInfo>& r)
+                     {
+                         answeredId = id;
+                         results = r;
+                     });
+    QObject::connect(&aur,
+                     &AurHelper::searchFailed,
+                     &aur,
+                     [&](quint64 id, const QString& m)
+                     {
+                         answeredId = id;
+                         failure = m;
+                     });
+
+    SECTION("results")
+    {
+        nam.errorBody = R"({"type":"search","resultcount":2,"results":[)"
+                        R"({"Name":"yay","Version":"12.0-1"},{"Name":"yay-bin","Version":"12.0-1"}]})";
+        const quint64 id = aur.requestSearch("yay");
+        REQUIRE(TestApp::waitFor([&] { return answeredId != 0; }));
+        REQUIRE(answeredId == id);
+        REQUIRE(failure.isEmpty());
+        REQUIRE(results.size() == 2);
+        REQUIRE(results[0].name == "yay");
+        REQUIRE(nam.requestedUrls.size() == 1);
+        REQUIRE(nam.requestedUrls[0].contains("type=search"));
+    }
+    SECTION("network failure")
+    {
+        nam.fail = true;
+        const quint64 id = aur.requestSearch("yay");
+        REQUIRE(TestApp::waitFor([&] { return answeredId != 0; }));
+        REQUIRE(answeredId == id);
+        REQUIRE(failure == "Host not found");
+    }
+    SECTION("cancelled search is never answered")
+    {
+        const quint64 cancelled = aur.requestSearch("first");
+        aur.cancel(cancelled);
+        const quint64 id = aur.requestSearch("second");
+        REQUIRE(TestApp::waitFor([&] { return answeredId != 0; }));
+        REQUIRE(answeredId == id);
+    }
+}
+
 TEST_CASE("AurHelper::checkUpdates uses vercmp against installed versions", "[aur_client]")
 {
     TestApp::ensure();
