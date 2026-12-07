@@ -42,6 +42,8 @@ private:
     bool enableChaoticAurInPacmanConf();
     bool disableChaoticAurInPacmanConf();
     void applySettings();
+    void startSystemUpgrade();
+    void setStatus(const QString& text, const char* cssClass);
 
     // Repository settings (Qt parent-child managed, non-owning pointers)
     QGroupBox* m_repositoryGroup = nullptr;
@@ -71,6 +73,9 @@ private:
     bool m_originalMultilibState = false;
     bool m_originalChaoticAurState = false;
 
+    // True while a pacman -Syu started from this page is running.
+    bool m_systemUpgradeRunning = false;
+
 private slots:
     void onApplyClicked();
     void onSettingsChanged();
@@ -79,6 +84,8 @@ private slots:
     void onRemoveLockClicked();
     void onSyncReposClicked();
     void onCancelProcessClicked();
+    void onSystemUpgradeCompleted(bool success, const QString& message);
+    void onSystemUpgradeError(const QString& error);
 };
 
 #endif  // SETTINGS_WIDGET_H

@@ -142,14 +142,15 @@ void PackageManager::updatePackage(const QString& packageName, const QString& re
     executeCommand(command.program, command.arguments);
 }
 
-void PackageManager::updateAllPackages()
+void PackageManager::updateAllPackages(UpgradeScope scope)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
 
-    spdlog::info("Updating all packages");
-    emit operationStarted("Updating all packages...");
+    const bool includeAur = (scope == UpgradeScope::IncludingAur) && m_helper == Helper::Yay;
+    spdlog::info("Updating all packages{}", includeAur ? " (including AUR)" : "");
+    emit operationStarted(includeAur ? QString("Updating all packages...") : tr("Upgrading the system..."));
 
-    const auto command = PackageCommands::upgradeAll(m_helper == Helper::Yay);
+    const auto command = PackageCommands::upgradeAll(includeAur);
     executeCommand(command.program, command.arguments);
 }
 

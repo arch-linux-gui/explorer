@@ -20,6 +20,13 @@ SettingsWidget::SettingsWidget(QWidget* parent)
     setupUi();
     loadCurrentSettings();
 
+    // Results of a system upgrade started from this page.
+    connect(&PackageManager::instance(),
+            &PackageManager::operationCompleted,
+            this,
+            &SettingsWidget::onSystemUpgradeCompleted);
+    connect(&PackageManager::instance(), &PackageManager::operationError, this, &SettingsWidget::onSystemUpgradeError);
+
     spdlog::info("SettingsWidget created successfully");
 }
 
@@ -258,26 +265,29 @@ void SettingsWidget::createMaintenanceSettings()
     // Sync repositories section
     auto* syncReposLayout = new QHBoxLayout();
 
-    auto* syncReposLabel = new QLabel("Synchronize Repositories:", this);
+    auto* syncReposLabel = new QLabel(tr("Upgrade System:"), this);
     syncReposLabel->setProperty("class", "settings-section-label");
     syncReposLayout->addWidget(syncReposLabel);
 
     syncReposLayout->addStretch();
 
-    m_syncReposButton = new QPushButton("Sync Repositories", this);
+    m_syncReposButton = new QPushButton(tr("Upgrade System"), this);
     m_syncReposButton->setMinimumWidth(150);
-    m_syncReposButton->setToolTip("Manually synchronize package databases (pacman -Sy).\n"
-                                  "This updates the list of available packages from all enabled repositories.");
+    m_syncReposButton->setToolTip(
+        tr("Synchronize the package databases and upgrade all repository packages (pacman -Syu).\n"
+           "Syncing without upgrading (pacman -Sy) would leave the system in an unsupported partial-upgrade "
+           "state."));
     connect(m_syncReposButton, &QPushButton::clicked, this, &SettingsWidget::onSyncReposClicked);
     syncReposLayout->addWidget(m_syncReposButton);
 
     maintenanceLayout->addLayout(syncReposLayout);
 
     // Sync info
-    auto* syncInfoLabel = new QLabel(
-        "Use this to manually update your package database. This is useful after enabling/disabling repositories\n"
-        "or when you want to ensure you have the latest package information.",
-        this);
+    auto* syncInfoLabel
+        = new QLabel(tr("Use this to get the latest package lists and bring the system up to date, for example after "
+                        "enabling or disabling repositories.\nOn Arch, refreshing the package lists always goes "
+                        "together with a full upgrade."),
+                     this);
     syncInfoLabel->setWordWrap(true);
     syncInfoLabel->setProperty("class", "settings-help-text");
     maintenanceLayout->addWidget(syncInfoLabel);
@@ -631,7 +641,7 @@ void SettingsWidget::onApplyClicked()
         {
             message = "This will enable the multilib repository by modifying /etc/pacman.conf.\n"
                       "You will be prompted for administrator privileges.\n\n"
-                      "After enabling, you should run 'sudo pacman -Sy' to sync the databases.\n\n"
+                      "After enabling, upgrade the system (pacman -Syu) to fetch the new package lists.\n\n"
                       "Do you want to continue?";
         }
         else
@@ -683,7 +693,7 @@ void SettingsWidget::onApplyClicked()
             message = "This will enable the chaotic-aur repository by modifying /etc/pacman.conf.\n"
                       "You will be prompted for administrator privileges.\n\n"
                       "Note: Make sure chaotic-keyring and chaotic-mirrorlist are installed first.\n\n"
-                      "After enabling, you should run 'sudo pacman -Sy' to sync the databases.\n\n"
+                      "After enabling, upgrade the system (pacman -Syu) to fetch the new package lists.\n\n"
                       "Do you want to continue?";
         }
         else
@@ -726,10 +736,11 @@ void SettingsWidget::onApplyClicked()
         }
     }
 
-    // Show results and offer database sync if changes were applied
+    // Show results and offer a system upgrade if changes were applied
     if (changesApplied && success)
     {
-        m_statusLabel->setText("Settings applied successfully! Please sync package databases.");
+        m_statusLabel->setText(tr("Settings applied successfully! Please upgrade the system to fetch the package "
+                                  "lists."));
         m_statusLabel->setProperty("class", "status-msg-success");
         m_statusLabel->style()->unpolish(m_statusLabel);
         m_statusLabel->style()->polish(m_statusLabel);
@@ -737,39 +748,21 @@ void SettingsWidget::onApplyClicked()
 
         m_applyButton->setEnabled(false);
 
-        // Suggest database sync
+        // New package lists must be fetched with a full upgrade, never a
+        // bare -Sy (that would leave a partial upgrade behind).
         auto reply = QMessageBox::question(this,
-                                           "Sync Package Database",
-                                           "Would you like to sync the package database now?\n"
-                                           "(This will run 'pkexec pacman -Sy')",
+                                           tr("Upgrade System"),
+                                           tr("Would you like to upgrade the system now?\n"
+                                              "This fetches the package lists of the enabled repositories and "
+                                              "installs all pending updates (pacman -Syu)."),
                                            QMessageBox::Yes | QMessageBox::No);
+
+        // Pick up the new repository configuration either way.
+        AlpmWrapper::instance().refreshDatabases();
 
         if (reply == QMessageBox::Yes)
         {
-            QProcess process;
-            m_statusLabel->setText("Syncing package databases...");
-            process.start("pkexec", QStringList() << "pacman" << "-Sy");
-            process.waitForFinished(60000);  // 60 second timeout
-
-            if (process.exitCode() == 0)
-            {
-                m_statusLabel->setText("Package databases synced successfully!");
-                m_statusLabel->setProperty("class", "status-msg-success");
-                spdlog::info("Package databases synced after repository change");
-
-                // Refresh ALPM databases to pick up the new repository
-                AlpmWrapper::instance().refreshDatabases();
-            }
-            else
-            {
-                m_statusLabel->setText("Failed to sync package databases. Please run 'sudo pacman -Sy' manually.");
-                m_statusLabel->setProperty("class", "status-msg-error");
-            }
-        }
-        else
-        {
-            // Even if they don't sync now, refresh ALPM to detect the new repo configuration
-            AlpmWrapper::instance().refreshDatabases();
+            startSystemUpgrade();
         }
     }
     else if (!success)
@@ -956,7 +949,7 @@ void SettingsWidget::onSetupChaoticClicked()
                                              "Success",
                                              "Chaotic-AUR packages installed successfully!\n\n"
                                              "You can now enable the Chaotic-AUR repository using the checkbox above.\n"
-                                             "After enabling, remember to sync the package databases.");
+                                             "After enabling, upgrade the system to fetch its package list.");
                 }
                 else
                 {
@@ -1067,12 +1060,12 @@ void SettingsWidget::onSyncReposClicked()
 {
     QMessageBox msgBox(this);
     msgBox.setIcon(QMessageBox::Question);
-    msgBox.setWindowTitle("Sync Repositories");
-    msgBox.setText("Synchronize package databases?");
-    msgBox.setInformativeText("This will run: pacman -Sy\n\n"
-                              "This updates the list of available packages from all enabled repositories.\n"
-                              "This is useful after enabling/disabling repositories or when you want to "
-                              "ensure you have the latest package information.");
+    msgBox.setWindowTitle(tr("Upgrade System"));
+    msgBox.setText(tr("Synchronize package databases and upgrade the system?"));
+    msgBox.setInformativeText(tr("This will run: pacman -Syu\n\n"
+                                 "It fetches the latest package lists from all enabled repositories and installs "
+                                 "all pending repository updates. Arch Linux does not support refreshing the "
+                                 "package lists without upgrading."));
     msgBox.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
     msgBox.setDefaultButton(QMessageBox::Yes);
 
@@ -1081,57 +1074,76 @@ void SettingsWidget::onSyncReposClicked()
         return;
     }
 
-    m_statusLabel->setText("Synchronizing repositories...");
-    m_statusLabel->setProperty("class", "status-msg-info");
+    startSystemUpgrade();
+}
+
+void SettingsWidget::setStatus(const QString& text, const char* cssClass)
+{
+    m_statusLabel->setText(text);
+    m_statusLabel->setProperty("class", cssClass);
     m_statusLabel->style()->unpolish(m_statusLabel);
     m_statusLabel->style()->polish(m_statusLabel);
     m_statusLabel->show();
+}
+
+void SettingsWidget::startSystemUpgrade()
+{
+    // Checked here rather than relying on PackageManager's "already in
+    // progress" error, so this page reacts only to its own upgrade.
+    if (PackageManager::instance().isOperationRunning())
+    {
+        QMessageBox::information(
+            this, tr("Operation Running"), tr("Another package operation is running. Try again when it has finished."));
+        return;
+    }
+
+    setStatus(tr("Upgrading the system..."), "status-msg-info");
     m_syncReposButton->setEnabled(false);
+    m_systemUpgradeRunning = true;
 
-    // Run pacman -Sy with pkexec
-    QProcess* process = new QProcess(this);
-    connect(process,
-            QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-            this,
-            [this, process](int exitCode, QProcess::ExitStatus exitStatus)
-            {
-                process->deleteLater();
-                m_syncReposButton->setEnabled(true);
+    // Asynchronous; progress and output also appear on the Updates page.
+    PackageManager::instance().updateAllPackages(PackageManager::UpgradeScope::RepositoriesOnly);
+}
 
-                if (exitCode == 0 && exitStatus == QProcess::NormalExit)
-                {
-                    m_statusLabel->setText("Repositories synchronized successfully!");
-                    m_statusLabel->setProperty("class", "status-msg-success");
-                    m_statusLabel->style()->unpolish(m_statusLabel);
-                    m_statusLabel->style()->polish(m_statusLabel);
-                    m_statusLabel->show();
-                    spdlog::info("Repositories synchronized successfully");
+void SettingsWidget::onSystemUpgradeCompleted(bool success, const QString& message)
+{
+    if (!m_systemUpgradeRunning)
+    {
+        return;
+    }
+    m_systemUpgradeRunning = false;
+    m_syncReposButton->setEnabled(true);
 
-                    // Refresh ALPM databases
-                    AlpmWrapper::instance().refreshDatabases();
+    // Pick up the new sync databases.
+    AlpmWrapper::instance().refreshDatabases();
 
-                    QMessageBox::information(this,
-                                             "Success",
-                                             "Package databases synchronized successfully!\n\n"
-                                             "The package list has been updated with the latest available packages.");
-                }
-                else
-                {
-                    m_statusLabel->setText("Failed to synchronize repositories.");
-                    m_statusLabel->setProperty("class", "status-msg-error");
-                    m_statusLabel->style()->unpolish(m_statusLabel);
-                    m_statusLabel->style()->polish(m_statusLabel);
-                    m_statusLabel->show();
-                    spdlog::error("Failed to synchronize repositories");
+    if (success)
+    {
+        setStatus(tr("System upgraded successfully!"), "status-msg-success");
+        spdlog::info("System upgrade from settings completed");
+        QMessageBox::information(this,
+                                 tr("Success"),
+                                 tr("The package databases were synchronized and the system "
+                                    "is up to date."));
+    }
+    else
+    {
+        setStatus(tr("System upgrade failed."), "status-msg-error");
+        spdlog::error("System upgrade from settings failed");
+        QMessageBox::warning(this, tr("Upgrade Failed"), message);
+    }
+}
 
-                    QMessageBox::critical(this,
-                                          "Error",
-                                          "Failed to synchronize package databases.\n"
-                                          "Please check your internet connection and try again.");
-                }
-            });
-
-    process->start("pkexec", QStringList() << "pacman" << "-Sy");
+void SettingsWidget::onSystemUpgradeError(const QString& error)
+{
+    if (!m_systemUpgradeRunning)
+    {
+        return;
+    }
+    m_systemUpgradeRunning = false;
+    m_syncReposButton->setEnabled(true);
+    setStatus(tr("System upgrade failed."), "status-msg-error");
+    QMessageBox::critical(this, tr("Error"), error);
 }
 
 void SettingsWidget::onCancelProcessClicked()

@@ -28,6 +28,15 @@ public:
         Paru
     };
 
+    enum class UpgradeScope
+    {
+        // yay -Syu when yay is available, otherwise pacman -Syu.
+        IncludingAur,
+        // pacman -Syu only: brings the sync DBs and all repo packages up to
+        // date, e.g. before installing a single package.
+        RepositoriesOnly,
+    };
+
     static PackageManager& instance();
 
     ~PackageManager() override;
@@ -45,7 +54,7 @@ public:
                           const QString& repository = QString(),
                           PackageCommands::RemoveMode mode = PackageCommands::RemoveMode::Normal);
     void updatePackage(const QString& packageName, const QString& repository = QString());
-    void updateAllPackages();
+    void updateAllPackages(UpgradeScope scope = UpgradeScope::IncludingAur);
     void cancelRunningOperation();
     bool isOperationRunning() const;
 
