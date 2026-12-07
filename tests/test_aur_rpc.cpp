@@ -117,11 +117,13 @@ TEST_CASE("AurRpc::parseReply parses a multiinfo reply", "[aur_rpc]")
     const PackageInfo& yay = reply.packages[0];
     REQUIRE(yay.name == "yay");
     REQUIRE(yay.version == "12.4.2-1");
+    REQUIRE(yay.packageBase == "yay");
     REQUIRE(yay.lastUpdated.toSecsSinceEpoch() == 1730000000);
     REQUIRE(yay.dependList == QStringList { "pacman>6.1", "git", "go (make)" });
 
     const PackageInfo& orphan = reply.packages[1];
     REQUIRE(orphan.maintainer.isEmpty());
+    REQUIRE(orphan.packageBase.isEmpty());
     REQUIRE(orphan.description.isEmpty());
     REQUIRE_FALSE(orphan.lastUpdated.isValid());
 }

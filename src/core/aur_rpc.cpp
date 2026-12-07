@@ -91,6 +91,7 @@ PackageInfo parsePackage(const QJsonObject& obj)
     info.repository = QStringLiteral("AUR");
     info.maintainer = stringField(obj, "Maintainer");
     info.upstreamUrl = stringField(obj, "URL");
+    info.packageBase = stringField(obj, "PackageBase");
 
     const QJsonValue lastModified = obj.value(QLatin1String("LastModified"));
     if (lastModified.isDouble())

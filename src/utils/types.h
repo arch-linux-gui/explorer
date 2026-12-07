@@ -16,6 +16,8 @@ struct PackageInfo
     QString upstreamUrl;
     QStringList dependList;
     QDateTime lastUpdated;
+    // AUR only: the pkgbase (git repository) this package is built from.
+    QString packageBase;
 
     PackageInfo() = default;
 
