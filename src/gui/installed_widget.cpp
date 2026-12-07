@@ -1,8 +1,10 @@
 #include "installed_widget.h"
 #include "../core/alpm_wrapper.h"
+#include "../core/result_view.h"
 #include "../utils/logging.h"
-#include "package_card.h"
-#include "package_details_dialog.h"
+#include "package_details_launcher.h"
+#include "package_grid.h"
+#include <QDialog>
 #include <QHBoxLayout>
 #include <QPushButton>
 #include <QStyle>
@@ -13,17 +15,32 @@ InstalledWidget::InstalledWidget(QWidget* parent)
     : QWidget(parent)
     , m_filterInput(new QLineEdit(this))
     , m_scrollArea(new QScrollArea(this))
-    , m_contentWidget(new QWidget())
-    , m_gridLayout(new QGridLayout(m_contentWidget))
+    , m_grid(new PackageGrid())
     , m_statusLabel(new QLabel(this))
     , m_countLabel(new QLabel(this))
     , m_filterTimer(new QTimer(this))
+    , m_loadWatcher(new QFutureWatcher<InstalledLoad>(this))
+    , m_detailsLauncher(new PackageDetailsLauncher(this))
 {
 
     // debounce timer (waits 300ms after last keystroke)
     m_filterTimer->setSingleShot(true);
     m_filterTimer->setInterval(300);
     connect(m_filterTimer, &QTimer::timeout, this, [this]() { filterPackages(m_filterInput->text()); });
+
+    connect(m_loadWatcher, &QFutureWatcher<InstalledLoad>::finished, this, &InstalledWidget::onLoadFinished);
+    connect(m_grid, &PackageGrid::packageClicked, m_detailsLauncher, &PackageDetailsLauncher::open);
+    connect(m_detailsLauncher,
+            &PackageDetailsLauncher::dialogFinished,
+            this,
+            [this](const PackageInfo&, int result)
+            {
+                // Refresh after the dialog closes in case the package was uninstalled
+                if (result == QDialog::Accepted)
+                {
+                    refreshPackages();
+                }
+            });
 
     setupUi();
     loadInstalledPackages();
@@ -65,12 +82,9 @@ void InstalledWidget::setupUi()
     mainLayout->addWidget(m_statusLabel);
 
     // Results area
-    m_scrollArea->setWidget(m_contentWidget);
+    m_scrollArea->setWidget(m_grid);
     m_scrollArea->setWidgetResizable(true);
     m_scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-
-    m_gridLayout->setSpacing(15);
-    m_gridLayout->setContentsMargins(10, 10, 10, 10);
 
     mainLayout->addWidget(m_scrollArea);
     setLayout(mainLayout);
@@ -81,121 +95,79 @@ void InstalledWidget::loadInstalledPackages()
     m_statusLabel->setText("Loading installed packages...");
     m_statusLabel->show();
 
-    (void)QtConcurrent::run(
-        [this]()
+    // The lambda owns copies of its inputs; its result reaches this widget
+    // only through m_loadWatcher (a Qt child, finished delivered on the GUI
+    // thread). Replacing the future drops a load still running.
+    const quint64 generation = ++m_loadGeneration;
+    m_loadWatcher->setFuture(QtConcurrent::run(
+        [generation]()
         {
-            auto packages = AlpmWrapper::instance().getInstalledPackages();
+            InstalledLoad load;
+            load.generation = generation;
+            load.packages = AlpmWrapper::instance().getInstalledPackages();
+            for (const auto& pkg : std::as_const(load.packages))
+            {
+                load.names.insert(pkg.name);
+            }
+            return load;
+        }));
+}
 
-            QMetaObject::invokeMethod(
-                this,
-                [this, packages]()
-                {
-                    m_allPackages = packages;
-                    m_filteredPackages = packages;
+void InstalledWidget::onLoadFinished()
+{
+    InstalledLoad load = m_loadWatcher->result();
+    if (load.generation != m_loadGeneration)
+    {
+        return;  // an older load; a newer one is on its way
+    }
 
-                    m_statusLabel->hide();
-                    m_countLabel->setText(QString("%1 packages installed").arg(packages.size()));
+    m_allPackages = std::move(load.packages);
+    m_installedNames = std::move(load.names);
 
-                    filterPackages(m_filterInput->text());
+    m_statusLabel->hide();
+    filterPackages(m_filterInput->text());
 
-                    spdlog::info("{}", (QString("Loaded %1 installed packages").arg(packages.size())).toStdString());
-                },
-                Qt::QueuedConnection);
-        });
+    spdlog::info("{}", (QString("Loaded %1 installed packages").arg(m_allPackages.size())).toStdString());
 }
 
 void InstalledWidget::refreshPackages()
 {
-    clearResults();
+    m_grid->clear();
     loadInstalledPackages();
 }
 
-void InstalledWidget::displayPackages(const QVector<PackageInfo>& packages)
+void InstalledWidget::filterPackages(const QString& query)
 {
-    clearResults();
-
-    if (packages.isEmpty())
+    if (m_loadWatcher->isRunning())
     {
+        return;  // onLoadFinished() applies the current filter text
+    }
+
+    const QVector<PackageInfo> filtered = ResultView::filterByText(m_allPackages, query);
+
+    if (query.trimmed().isEmpty())
+    {
+        m_countLabel->setText(QString("%1 packages installed").arg(m_allPackages.size()));
+    }
+    else
+    {
+        m_countLabel->setText(QString("%1 of %2 packages").arg(filtered.size()).arg(m_allPackages.size()));
+    }
+
+    if (filtered.isEmpty())
+    {
+        m_grid->clear();
         m_statusLabel->setText("No packages found");
         m_statusLabel->show();
         return;
     }
 
-    int row = 0;
-    int col = 0;
-    const int columns = 3;
-
-    for (const auto& pkg : packages)
-    {
-        auto* card = new PackageCard(pkg, true, m_contentWidget);
-        connect(card, &PackageCard::clicked, this, &InstalledWidget::onPackageClicked);
-
-        m_gridLayout->addWidget(card, row, col);
-
-        col++;
-        if (col >= columns)
-        {
-            col = 0;
-            row++;
-        }
-    }
-
-    m_gridLayout->setRowStretch(row + 1, 1);
-}
-
-void InstalledWidget::clearResults()
-{
-    while (auto* item = m_gridLayout->takeAt(0))
-    {
-        if (auto* widget = item->widget())
-        {
-            widget->deleteLater();
-        }
-        delete item;
-    }
-}
-
-void InstalledWidget::filterPackages(const QString& query)
-{
-    if (query.isEmpty())
-    {
-        m_filteredPackages = m_allPackages;
-    }
-    else
-    {
-        m_filteredPackages.clear();
-        QString lowerQuery = query.toLower();
-
-        for (const auto& pkg : m_allPackages)
-        {
-            if (pkg.name.toLower().contains(lowerQuery) || pkg.description.toLower().contains(lowerQuery))
-            {
-                m_filteredPackages.append(pkg);
-            }
-        }
-    }
-
-    m_countLabel->setText(QString("%1 of %2 packages").arg(m_filteredPackages.size()).arg(m_allPackages.size()));
-
-    displayPackages(m_filteredPackages);
+    m_statusLabel->hide();
+    m_grid->setPackages(filtered, m_installedNames);
 }
 
 void InstalledWidget::onFilterTextChanged(const QString& text)
 {
     Q_UNUSED(text);
     m_filterTimer->start();
-}
-
-void InstalledWidget::onPackageClicked(const PackageInfo& info)
-{
-    spdlog::info("{}", (QString("Package clicked: %1").arg(info.name)).toStdString());
-
-    auto* dialog = new PackageDetailsDialog(info, this);
-    if (dialog->exec() == QDialog::Accepted)
-    {
-        // Refresh after dialog closes in case package was uninstalled
-        refreshPackages();
-    }
-
-    dialog->deleteLater();
 }
