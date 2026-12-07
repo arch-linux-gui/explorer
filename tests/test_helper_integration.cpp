@@ -1,5 +1,5 @@
-// End-to-end test of explorer-helper, and of its client HelperClient, on a
-// private session bus.
+// End-to-end test of explorer-helper, and of its clients HelperClient and
+// PackageManager, on a private session bus.
 //
 // Run by CTest under dbus-run-session. This process plays three roles on
 // that bus: a stub polkit authority (allow/deny/hold configurable; it checks
@@ -7,8 +7,10 @@
 // and a second client that must not see the first one's signals. The helper
 // runs with --session-bus and a fake pacman script that logs its argv, so
 // nothing here touches the host's pacman, /etc or the system bus.
+#include "../src/core/aur_backend.h"
 #include "../src/core/helper_client.h"
 #include "../src/core/helper_dbus.h"
+#include "../src/core/package_manager.h"
 #include "../src/core/pacman_conf.h"
 
 #include <QCoreApplication>
@@ -903,10 +905,10 @@ TEST_CASE("HelperClient: no helper on the bus means not installed", "[integratio
 
 TEST_CASE("HelperClient: EXPLORER_HELPER_BUS selects the session bus", "[integration][helper_client]")
 {
-    qputenv("EXPLORER_HELPER_BUS", "session");
     CHECK(HelperClient::defaultConnection().name() == QDBusConnection::sessionBus().name());
     qunsetenv("EXPLORER_HELPER_BUS");
     CHECK(HelperClient::defaultConnection().name() == QDBusConnection::systemBus().name());
+    qputenv("EXPLORER_HELPER_BUS", "session");
 }
 
 TEST_CASE("HelperClient: install, remove and upgrade report output and results", "[integration][helper_client]")
@@ -1049,6 +1051,223 @@ TEST_CASE("HelperClient: a helper that dies mid-operation fails the operation", 
     REQUIRE_FALSE(client.hasActiveOperation());
 }
 
+// ---------------------------------------------------------------------------
+// PackageManager routes repository operations through the helper
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+// PackageManager is a singleton; it talks to the session bus because main()
+// sets EXPLORER_HELPER_BUS=session before anything creates it.
+struct ManagerEvents
+{
+    ManagerEvents()
+    {
+        PackageManager& manager = PackageManager::instance();
+        QObject::connect(
+            &manager, &PackageManager::operationStarted, &context, [this](const QString& text) { started << text; });
+        QObject::connect(
+            &manager, &PackageManager::operationOutput, &context, [this](const QString& text) { output += text; });
+        QObject::connect(&manager,
+                         &PackageManager::operationCompleted,
+                         &context,
+                         [this](bool success, const QString& message) { completed << qMakePair(success, message); });
+        QObject::connect(
+            &manager, &PackageManager::operationError, &context, [this](const QString& error) { errors << error; });
+    }
+
+    bool waitDone() const
+    {
+        return waitUntil([this]() { return !completed.isEmpty() || !errors.isEmpty(); });
+    }
+
+    QObject context;
+    QStringList started;
+    QString output;
+    QList<QPair<bool, QString>> completed;
+    QStringList errors;
+};
+
+class FakeAurBackend : public AurBackend
+{
+public:
+    using AurBackend::AurBackend;
+
+    QString name() const override { return QStringLiteral("fake"); }
+    void install(const QString& packageName) override
+    {
+        calls << "install " + packageName;
+        m_running = true;
+    }
+    void upgradeAll() override
+    {
+        calls << QStringLiteral("upgradeAll");
+        m_running = true;
+    }
+    void cancel() override { calls << QStringLiteral("cancel"); }
+    bool isRunning() const override { return m_running; }
+
+    void finish(bool success)
+    {
+        m_running = false;
+        emit output(QStringLiteral("built\n"));
+        emit finished(success, success ? QStringLiteral("ok") : QStringLiteral("build failed"));
+    }
+
+    QStringList calls;
+
+private:
+    bool m_running = false;
+};
+
+}  // namespace
+
+TEST_CASE("PackageManager installs, removes and upgrades through the helper", "[integration][package_manager]")
+{
+    HelperFixture f;
+    PackageManager& manager = PackageManager::instance();
+    manager.setAurBackend(nullptr);
+
+    {
+        ManagerEvents events;
+        manager.installPackage("vim", "extra");
+        REQUIRE(manager.isOperationRunning());
+        REQUIRE(events.waitDone());
+        REQUIRE(events.started == QStringList { "Installing vim..." });
+        REQUIRE(events.errors.isEmpty());
+        REQUIRE(events.completed.first().first);
+        REQUIRE(events.output.contains("fake pacman: line 1\n"));
+        REQUIRE(events.output.contains("fake pacman: line 2\n"));
+        REQUIRE_FALSE(manager.isOperationRunning());
+    }
+    {
+        ManagerEvents events;
+        manager.uninstallPackage("vlc", "extra", PackageCommands::RemoveMode::Force);
+        REQUIRE(events.waitDone());
+        REQUIRE(events.completed.first().first);
+    }
+    {
+        ManagerEvents events;
+        manager.updateAllPackages();  // no AUR backend: repositories only
+        REQUIRE(events.waitDone());
+        REQUIRE(events.started == QStringList { "Upgrading the system..." });
+        REQUIRE(events.completed.first().first);
+    }
+    REQUIRE(f.pacmanCalls()
+            == QList<QStringList> { { "-S", "--noconfirm", "--", "vim" },
+                                    { "-Rdd", "--noconfirm", "--", "vlc" },
+                                    { "-Syu", "--noconfirm" } });
+
+    // A failure carries the hint and the helper's output tail.
+    writeFile(f.path("exitcode"), "1\n");
+    ManagerEvents failed;
+    manager.uninstallPackage("vlc");
+    REQUIRE(failed.waitDone());
+    REQUIRE_FALSE(failed.completed.first().first);
+    REQUIRE(failed.completed.first().second.startsWith("Operation failed."));
+    REQUIRE(failed.completed.first().second.contains("pacman exited with code 1"));
+    REQUIRE(f.pacmanCalls().last() == QStringList { "-Rs", "--noconfirm", "--", "vlc" });
+}
+
+TEST_CASE("PackageManager reports refusals as operationError", "[integration][package_manager]")
+{
+    HelperFixture f;
+    PackageManager& manager = PackageManager::instance();
+    manager.setAurBackend(nullptr);
+
+    {
+        ManagerEvents events;
+        manager.installPackage("--config=x");
+        REQUIRE(events.errors == QStringList { "Invalid package name: --config=x" });
+        REQUIRE(events.started.isEmpty());
+    }
+    {
+        ManagerEvents events;
+        f.polkit.mode = PolkitStub::Mode::Deny;
+        manager.installPackage("vim");
+        REQUIRE(events.waitDone());
+        REQUIRE(events.completed.isEmpty());
+        REQUIRE(events.errors.first().contains("Authorization"));
+        REQUIRE_FALSE(manager.isOperationRunning());
+    }
+    {
+        ManagerEvents events;
+        manager.installPackage("yay-bin", "aur");
+        REQUIRE(events.errors.first().contains("needs yay"));
+    }
+    REQUIRE(f.pacmanCalls().isEmpty());
+}
+
+TEST_CASE("PackageManager cancels its helper operation, also while authorizing", "[integration][package_manager]")
+{
+    HelperFixture f;
+    PackageManager& manager = PackageManager::instance();
+    writeFile(f.path("hold"), "");
+
+    // Cancel pressed while polkit is still asking: sent once the id arrives.
+    f.polkit.mode = PolkitStub::Mode::Hold;
+    ManagerEvents events;
+    manager.installPackage("vim");
+    REQUIRE(waitUntil([&f]() { return f.polkit.heldCount() == 1; }));
+    {
+        ManagerEvents busy;
+        manager.installPackage("emacs");
+        REQUIRE(busy.errors == QStringList { "Another operation is already in progress" });
+    }
+    manager.cancelRunningOperation();
+    f.polkit.mode = PolkitStub::Mode::Allow;  // the Cancel call itself is authorized at once
+    f.polkit.release(f.polkitConnection(), true);
+
+    REQUIRE(waitUntil([&events]() { return !events.completed.isEmpty(); }));
+    // Only the refused second install, which `events` saw too.
+    REQUIRE(events.errors == QStringList { "Another operation is already in progress" });
+    REQUIRE_FALSE(events.completed.first().first);
+    REQUIRE(events.completed.first().second.startsWith("Operation cancelled by user"));
+    // The SIGINT may reach the fake pacman before its trap is set up, so
+    // which of them reports it is not checked here (see the Cancel test).
+    REQUIRE(events.completed.first().second.contains("Operation cancelled"));
+    REQUIRE(f.polkit.requests.last().actionId == HelperDBus::actionManagePackages);
+    REQUIRE(f.polkit.requests.size() == 2);  // Install, then Cancel
+    REQUIRE_FALSE(manager.isOperationRunning());
+}
+
+TEST_CASE("PackageManager sends AUR operations to its AUR backend", "[integration][package_manager]")
+{
+    HelperFixture f;
+    PackageManager& manager = PackageManager::instance();
+    auto* backend = new FakeAurBackend();
+    manager.setAurBackend(backend);
+    REQUIRE(manager.aurBackend() == backend);
+
+    ManagerEvents events;
+    manager.installPackage("yay-bin", "AUR");
+    REQUIRE(backend->calls == QStringList { "install yay-bin" });
+    REQUIRE(manager.isOperationRunning());
+    manager.cancelRunningOperation();
+    REQUIRE(backend->calls.last() == "cancel");
+    backend->finish(true);
+    REQUIRE(events.completed == QList<QPair<bool, QString>> { { true, "ok" } });
+    REQUIRE(events.output.endsWith("built\n"));
+
+    manager.updatePackage("yay-bin", "aur");
+    backend->finish(false);
+    manager.updateAllPackages(PackageManager::UpgradeScope::IncludingAur);
+    backend->finish(true);
+    REQUIRE(backend->calls == QStringList { "install yay-bin", "cancel", "install yay-bin", "upgradeAll" });
+
+    // Repositories-only upgrades and removals never use the AUR backend.
+    ManagerEvents repoOnly;
+    manager.updateAllPackages(PackageManager::UpgradeScope::RepositoriesOnly);
+    REQUIRE(repoOnly.waitDone());
+    manager.uninstallPackage("yay-bin", "aur");
+    REQUIRE(waitUntil([&repoOnly]() { return repoOnly.completed.size() == 2; }));
+    REQUIRE(backend->calls.size() == 4);
+    REQUIRE(f.pacmanCalls()
+            == QList<QStringList> { { "-Syu", "--noconfirm" }, { "-Rs", "--noconfirm", "--", "yay-bin" } });
+    manager.setAurBackend(nullptr);
+}
+
 int main(int argc, char* argv[])
 {
     if (::geteuid() == 0)
@@ -1056,6 +1275,8 @@ int main(int argc, char* argv[])
         // The helper refuses --session-bus as root, and makepkg refuses root.
         return 77;  // CTest SKIP_RETURN_CODE
     }
+    // PackageManager's HelperClient: the helper under test, not the system's.
+    qputenv("EXPLORER_HELPER_BUS", "session");
     QCoreApplication app(argc, argv);
     qDBusRegisterMetaType<QList<QDBusUnixFileDescriptor>>();
     if (!QDBusConnection::sessionBus().isConnected())

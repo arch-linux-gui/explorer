@@ -1,6 +1,7 @@
-# Pure-logic unit tests only (see PLAN.md 0.3.5): AlpmWrapper/PackageManager
-# remain hard singletons touching real libalpm/pkexec and are not covered
-# here. A full ALPM mock backend is deferred to 0.5.x.
+# Pure-logic unit tests only (see PLAN.md 0.3.5): AlpmWrapper remains a hard
+# singleton touching real libalpm and is not covered here (a full ALPM mock
+# backend is deferred to 0.5.x). HelperClient and PackageManager are tested
+# against the real explorer-helper in the integration test below.
 add_executable(explorer_tests
     test_alpm_wrapper.cpp
     test_atomic_file.cpp

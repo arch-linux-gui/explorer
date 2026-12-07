@@ -63,15 +63,6 @@ OperationOutcome classifyOperationExit(const OperationExit& exit)
     {
         return OperationOutcome::Crashed;
     }
-    // pkexec's own exit codes; pacman itself only exits 0 or 1.
-    if (exit.ranUnderPkexec && exit.exitCode == 126)
-    {
-        return OperationOutcome::AuthorizationDismissed;
-    }
-    if (exit.ranUnderPkexec && exit.exitCode == 127)
-    {
-        return OperationOutcome::NotAuthorized;
-    }
     return OperationOutcome::Failed;
 }
 
@@ -87,11 +78,6 @@ QString operationOutcomeMessage(OperationOutcome outcome, const OperationExit& e
         return tr("Operation completed successfully");
     case OperationOutcome::Cancelled:
         return withOutput(tr("Operation cancelled by user"), outputTail);
-    case OperationOutcome::AuthorizationDismissed:
-        return tr("Authorization was cancelled. Nothing was changed.");
-    case OperationOutcome::NotAuthorized:
-        return tr("Authorization failed: you are not allowed to perform this action, or no polkit "
-                  "authentication agent is running. Nothing was changed.");
     case OperationOutcome::Crashed:
         return withOutput(tr("The operation was terminated unexpectedly."), outputTail);
     case OperationOutcome::Failed:
@@ -104,4 +90,24 @@ QString operationOutcomeMessage(OperationOutcome outcome, const OperationExit& e
         message += QStringLiteral("\n\n") + hint;
     }
     return withOutput(message, outputTail);
+}
+
+QString helperOperationMessage(bool success, bool cancelRequested, const QString& helperMessage)
+{
+    if (success)
+    {
+        return cancelRequested ? tr("The operation was too far along to cancel safely and completed successfully.")
+                               : tr("Operation completed successfully");
+    }
+    if (cancelRequested)
+    {
+        return withOutput(tr("Operation cancelled by user"), helperMessage);
+    }
+    QString message = tr("Operation failed.");
+    const QString hint = operationFailureHint(helperMessage);
+    if (!hint.isEmpty())
+    {
+        message += QStringLiteral("\n\n") + hint;
+    }
+    return withOutput(message, helperMessage);
 }

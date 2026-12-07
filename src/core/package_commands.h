@@ -5,16 +5,18 @@
 #include <QStringList>
 
 /**
- * @brief Builds the argv for package operations.
+ * @brief Package name validation and the argv of AUR helper (yay) commands.
  *
- * Every command is a program plus an argument list, never a shell string:
- * package names come from the network (AUR RPC, search results) and must not
- * be able to inject shell syntax or extra pacman/yay options. Targets always
- * follow a "--" end-of-options marker, and callers must reject names that
- * fail isValidPackageName() before building a command.
+ * Repository operations go through explorer-helper (HelperClient), which
+ * builds its own pacman argv. Commands here are a program plus an argument
+ * list, never a shell string: package names come from the network (AUR RPC,
+ * search results) and must not be able to inject shell syntax or extra
+ * options. Targets always follow a "--" end-of-options marker, and callers
+ * must reject names that fail isValidPackageName() before building one.
  *
- * AUR operations run yay as the invoking user (makepkg refuses to run as
- * root) and let yay elevate only its own pacman calls through pkexec.
+ * yay runs as the invoking user (makepkg refuses to run as root) and
+ * elevates only its own pacman calls, through `--sudo pkexec`. That is the
+ * last pkexec use in explorer, until AUR builds move into the app.
  *
  * Pure functions: no process is started here, so this is unit-testable.
  */
@@ -31,10 +33,6 @@ struct Command
 // not starting with '-' or '.'.
 [[nodiscard]] bool isValidPackageName(const QString& name);
 
-// Install or reinstall a single package. useAurHelper selects yay (run as the
-// user); otherwise `pkexec pacman -S`.
-[[nodiscard]] Command install(const QString& packageName, bool useAurHelper);
-
 enum class RemoveMode
 {
     // pacman -Rs: remove the package and dependencies nothing else needs.
@@ -45,17 +43,11 @@ enum class RemoveMode
     Force,
 };
 
-// Remove a package. Always pacman as root; AUR packages are in the local DB.
-[[nodiscard]] Command uninstall(const QString& packageName, RemoveMode mode = RemoveMode::Normal);
+// yay -S of a single AUR package (install, or update to the newest version).
+[[nodiscard]] Command yayInstall(const QString& packageName);
 
-// Full system upgrade, including AUR packages when useAurHelper is set.
-[[nodiscard]] Command upgradeAll(bool useAurHelper);
-
-// Ask a root-owned process (our own pkexec'd child, which pkexec replaced
-// with pacman in place, keeping the PID) to stop: `pkexec kill -s INT -- pid`.
-// SIGINT, never SIGKILL: pacman ignores it during the commit phase, so it
-// cannot leave a half-applied transaction. pid must be > 1.
-[[nodiscard]] Command interruptAsRoot(qint64 pid);
+// yay -Syu: full upgrade of repository and AUR packages.
+[[nodiscard]] Command yayUpgradeAll();
 
 }  // namespace PackageCommands
 

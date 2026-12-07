@@ -3,8 +3,8 @@
 
 #include <QString>
 
-// How a package operation's process ended, and the message shown for it.
-// Pure functions so the exit-code rules are unit tested without a process.
+// How a package operation ended, and the message shown for it. Pure
+// functions so the rules are unit tested without a process or the helper.
 
 enum class OperationOutcome
 {
@@ -12,15 +12,11 @@ enum class OperationOutcome
     Failed,
     Crashed,
     Cancelled,
-    // pkexec exit 126: the user dismissed the authentication dialog.
-    AuthorizationDismissed,
-    // pkexec exit 127: not authorized, no authentication agent, or an error.
-    NotAuthorized,
 };
 
+// How a process explorer runs itself (the AUR helper) ended.
 struct OperationExit
 {
-    bool ranUnderPkexec = false;
     bool normalExit = true;
     int exitCode = 0;
     bool cancelRequested = false;
@@ -36,5 +32,10 @@ struct OperationExit
 // process output; it is appended for failures, after any failure hint.
 [[nodiscard]] QString
 operationOutcomeMessage(OperationOutcome outcome, const OperationExit& exit, const QString& outputTail);
+
+// User-visible completion message for an operation run by explorer-helper.
+// helperMessage is the helper's OperationFinished text: on failure the last
+// output lines and the reason (pacman's exit code, "Operation cancelled").
+[[nodiscard]] QString helperOperationMessage(bool success, bool cancelRequested, const QString& helperMessage);
 
 #endif  // OPERATION_OUTCOME_H

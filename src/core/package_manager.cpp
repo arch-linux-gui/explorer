@@ -1,11 +1,9 @@
 #include "package_manager.h"
+
 #include "../utils/logging.h"
+#include "aur_backend.h"
 #include "operation_outcome.h"
-#include "package_commands.h"
-#include <QFile>
-#include <QStandardPaths>
-#include <cerrno>
-#include <csignal>
+#include "yay_backend.h"
 
 PackageManager& PackageManager::instance()
 {
@@ -15,240 +13,303 @@ PackageManager& PackageManager::instance()
 
 PackageManager::PackageManager()
     : QObject(nullptr)
-    , m_process(std::make_unique<QProcess>())
+    , m_helper(new HelperClient(this))
 {
+    connect(m_helper, &HelperClient::operationStarted, this, &PackageManager::onHelperOperationStarted);
+    connect(m_helper, &HelperClient::operationOutput, this, &PackageManager::onHelperOutput);
+    connect(m_helper, &HelperClient::operationFinished, this, &PackageManager::onHelperFinished);
+    connect(m_helper, &HelperClient::requestFailed, this, &PackageManager::onHelperRequestFailed);
 
-    detectHelper();
-
-    connect(m_process.get(), &QProcess::finished, this, &PackageManager::onProcessFinished);
-    // Queued: FailedToStart can be emitted from inside start(), while the
-    // caller still holds m_mutex, and the GUI reacts with a modal dialog.
-    connect(m_process.get(), &QProcess::errorOccurred, this, &PackageManager::onProcessError, Qt::QueuedConnection);
-    connect(m_process.get(), &QProcess::readyReadStandardOutput, this, &PackageManager::onProcessOutput);
-    connect(m_process.get(), &QProcess::readyReadStandardError, this, &PackageManager::onProcessOutput);
-}
-
-PackageManager::~PackageManager()
-{
-    if (m_process && m_process->state() != QProcess::NotRunning)
+    if (YayBackend::isAvailable())
     {
-        m_process->terminate();
-        m_process->waitForFinished(3000);
+        setAurBackend(new YayBackend(this));
+        spdlog::info("Using yay for AUR packages");
+    }
+    else
+    {
+        spdlog::info("yay not found: AUR installs and upgrades are unavailable");
     }
 }
 
-void PackageManager::detectHelper()
+void PackageManager::setAurBackend(AurBackend* backend)
 {
-    // Check for yay first
-    QString yayPath = QStandardPaths::findExecutable("yay");
-    if (!yayPath.isEmpty())
+    if (isOperationRunning())
     {
-        m_helper = Helper::Yay;
-        spdlog::info("Using yay as package helper");
+        spdlog::warn("Not replacing the AUR backend while an operation is running");
         return;
     }
-
-    // Check for paru - deprecate because paru doesn't allow running with pkexec
-    // QString paruPath = QStandardPaths::findExecutable("paru");
-    // if (!paruPath.isEmpty()) {
-    //     m_helper = Helper::Paru;
-    //     spdlog::info("Using paru as package helper");
-    //     return;
-    // }
-
-    // Default to pacman
-    m_helper = Helper::Pacman;
-    spdlog::info("Using pacman as package helper");
+    if (m_aurBackend == backend)
+    {
+        return;
+    }
+    if (m_aurBackend)
+    {
+        m_aurBackend->disconnect(this);
+        m_aurBackend->deleteLater();
+    }
+    m_aurBackend = backend;
+    if (!m_aurBackend)
+    {
+        return;
+    }
+    m_aurBackend->setParent(this);
+    connect(m_aurBackend, &AurBackend::output, this, &PackageManager::onAurOutput);
+    connect(m_aurBackend, &AurBackend::finished, this, &PackageManager::onAurFinished);
+    connect(m_aurBackend, &AurBackend::failedToStart, this, &PackageManager::onAurFailedToStart);
 }
 
-QString PackageManager::getHelperName() const
+bool PackageManager::isAurRepository(const QString& repository)
 {
-    switch (m_helper)
+    return repository.compare(QLatin1String("aur"), Qt::CaseInsensitive) == 0;
+}
+
+bool PackageManager::checkCanStart(const QString& packageName)
+{
+    if (!packageName.isEmpty() && !PackageCommands::isValidPackageName(packageName))
     {
-    case Helper::Yay:
-        return "yay";
-    case Helper::Pacman:
-        return "pacman";
-    default:
-        return "pacman";
+        spdlog::error("{}", QString("Refusing invalid package name: %1").arg(packageName).toStdString());
+        emit operationError(tr("Invalid package name: %1").arg(packageName));
+        return false;
     }
+    if (isOperationRunning())
+    {
+        spdlog::warn("Another operation is already running");
+        emit operationError(tr("Another operation is already in progress"));
+        return false;
+    }
+    return true;
 }
 
 void PackageManager::installPackage(const QString& packageName, const QString& repository)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
-
-    if (!PackageCommands::isValidPackageName(packageName))
+    if (!checkCanStart(packageName))
     {
-        rejectInvalidName(packageName);
+        return;
+    }
+    if (isAurRepository(repository) && !m_aurBackend)
+    {
+        emit operationError(
+            tr("%1 is an AUR package. Installing AUR packages needs yay, which is not installed.").arg(packageName));
         return;
     }
 
-    spdlog::info(
-        "{}",
-        (QString("Installing package: %1 from %2").arg(packageName, repository.isEmpty() ? "default" : repository))
-            .toStdString());
-    emit operationStarted(QString("Installing %1...").arg(packageName));
+    spdlog::info("{}",
+                 QString("Installing package: %1 from %2")
+                     .arg(packageName, repository.isEmpty() ? "default" : repository)
+                     .toStdString());
+    emit operationStarted(tr("Installing %1...").arg(packageName));
 
-    // AUR packages go through yay (as the user); official repos and
-    // chaotic-aur go straight to pacman.
-    const auto command = PackageCommands::install(packageName, isAurViaHelper(repository));
-    executeCommand(command.program, command.arguments);
+    if (isAurRepository(repository))
+    {
+        startAurOperation(packageName);
+        return;
+    }
+    // Official repositories and chaotic-aur: pacman through the helper.
+    startHelperOperation(m_helper->install({ packageName }), QStringLiteral("pacman -S --noconfirm -- ") + packageName);
 }
 
 void PackageManager::uninstallPackage(const QString& packageName,
                                       const QString& repository,
                                       PackageCommands::RemoveMode mode)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
-
-    if (!PackageCommands::isValidPackageName(packageName))
+    if (!checkCanStart(packageName))
     {
-        rejectInvalidName(packageName);
         return;
     }
 
+    const bool force = mode == PackageCommands::RemoveMode::Force;
     spdlog::info("{}",
-                 (QString("Uninstalling package: %1 from %2%3")
-                      .arg(packageName,
-                           repository.isEmpty() ? "default" : repository,
-                           mode == PackageCommands::RemoveMode::Force ? " (force, skipping dependency checks)" : ""))
+                 QString("Uninstalling package: %1 from %2%3")
+                     .arg(packageName,
+                          repository.isEmpty() ? "default" : repository,
+                          force ? " (force, skipping dependency checks)" : "")
                      .toStdString());
-    emit operationStarted(QString("Uninstalling %1...").arg(packageName));
+    emit operationStarted(tr("Uninstalling %1...").arg(packageName));
 
-    // Uninstall always needs root (even for AUR packages, they're in the system db once installed)
-    const auto command = PackageCommands::uninstall(packageName, mode);
-    executeCommand(command.program, command.arguments);
+    // Always pacman through the helper: AUR packages are in the local DB too.
+    startHelperOperation(m_helper->remove({ packageName }, force),
+                         QStringLiteral("pacman %1 --noconfirm -- %2").arg(force ? "-Rdd" : "-Rs", packageName));
 }
 
 void PackageManager::updatePackage(const QString& packageName, const QString& repository)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
-
-    if (!PackageCommands::isValidPackageName(packageName))
+    if (!checkCanStart(packageName))
     {
-        rejectInvalidName(packageName);
+        return;
+    }
+    if (isAurRepository(repository) && !m_aurBackend)
+    {
+        emit operationError(
+            tr("%1 is an AUR package. Updating AUR packages needs yay, which is not installed.").arg(packageName));
         return;
     }
 
-    spdlog::info(
-        "{}",
-        (QString("Updating package: %1 from %2").arg(packageName, repository.isEmpty() ? "default" : repository))
-            .toStdString());
-    emit operationStarted(QString("Updating %1...").arg(packageName));
+    spdlog::info("{}",
+                 QString("Updating package: %1 from %2")
+                     .arg(packageName, repository.isEmpty() ? "default" : repository)
+                     .toStdString());
+    emit operationStarted(tr("Updating %1...").arg(packageName));
 
     // Updating one package is a reinstall of the newer version.
-    const auto command = PackageCommands::install(packageName, isAurViaHelper(repository));
-    executeCommand(command.program, command.arguments);
+    if (isAurRepository(repository))
+    {
+        startAurOperation(packageName);
+        return;
+    }
+    startHelperOperation(m_helper->install({ packageName }), QStringLiteral("pacman -S --noconfirm -- ") + packageName);
 }
 
 void PackageManager::updateAllPackages(UpgradeScope scope)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
-
-    const bool includeAur = (scope == UpgradeScope::IncludingAur) && m_helper == Helper::Yay;
-    spdlog::info("Updating all packages{}", includeAur ? " (including AUR)" : "");
-    emit operationStarted(includeAur ? QString("Updating all packages...") : tr("Upgrading the system..."));
-
-    const auto command = PackageCommands::upgradeAll(includeAur);
-    executeCommand(command.program, command.arguments);
-}
-
-bool PackageManager::isAurViaHelper(const QString& repository) const
-{
-    return repository.toLower() == "aur" && m_helper == Helper::Yay;
-}
-
-void PackageManager::rejectInvalidName(const QString& packageName)
-{
-    spdlog::error("{}", QString("Refusing invalid package name: %1").arg(packageName).toStdString());
-    emit operationError(QString("Invalid package name: %1").arg(packageName));
-}
-
-void PackageManager::executeCommand(const QString& command, const QStringList& args)
-{
-    if (m_process->state() != QProcess::NotRunning)
+    if (!checkCanStart(QString()))
     {
-        spdlog::warn("Another operation is already running");
-        emit operationError("Another operation is already in progress");
         return;
     }
 
-    // Merge stdout and stderr so we capture all output
-    m_process->setProcessChannelMode(QProcess::MergedChannels);
-    m_outputTail.clear();
-    m_cancelRequested = false;
-    m_runningUnderPkexec = (command == QLatin1String("pkexec"));
+    const bool includeAur = scope == UpgradeScope::IncludingAur && m_aurBackend;
+    spdlog::info("Updating all packages{}", includeAur ? " (including AUR)" : "");
+    emit operationStarted(includeAur ? tr("Updating all packages...") : tr("Upgrading the system..."));
 
-    spdlog::debug("{}", (QString("Executing: %1 %2").arg(command, args.join(" "))).toStdString());
-
-    // Emit the actual command being executed to the UI for visibility
-    QString fullCommand = command + " " + args.join(" ");
-    emit operationOutput(QString(">> Executing: %1\n").arg(fullCommand));
-
-    // A program that cannot be started (e.g. yay or pkexec not installed)
-    // is reported through errorOccurred(FailedToStart) -> onProcessError().
-    m_process->start(command, args);
+    if (includeAur)
+    {
+        m_running = Running::Aur;
+        m_cancelRequested = false;
+        m_aurBackend->upgradeAll();
+        return;
+    }
+    startHelperOperation(m_helper->upgrade(), QStringLiteral("pacman -Syu --noconfirm"));
 }
 
-void PackageManager::onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus)
+void PackageManager::startHelperOperation(HelperClient::RequestId request, const QString& description)
 {
-    // Channels are merged, so anything still buffered is in stdout.
-    onProcessOutput();
-
-    const OperationExit exit { .ranUnderPkexec = m_runningUnderPkexec,
-                               .normalExit = exitStatus == QProcess::NormalExit,
-                               .exitCode = exitCode,
-                               .cancelRequested = m_cancelRequested };
-    const OperationOutcome outcome = classifyOperationExit(exit);
-    const QString message = operationOutcomeMessage(outcome, exit, m_outputTail.text());
+    m_running = Running::HelperRequest;
+    m_request = request;
+    m_cancelRequest = 0;
+    m_operationId.clear();
     m_cancelRequested = false;
+    m_outputTail.clear();
+    spdlog::debug("{}", QString("explorer-helper: %1").arg(description).toStdString());
+    emit operationOutput(tr(">> Executing: %1 (explorer-helper)\n").arg(description));
+}
 
-    if (outcome == OperationOutcome::Succeeded)
+void PackageManager::startAurOperation(const QString& packageName)
+{
+    m_running = Running::Aur;
+    m_cancelRequested = false;
+    m_aurBackend->install(packageName);
+}
+
+void PackageManager::finishOperation()
+{
+    m_running = Running::Nothing;
+    m_request = 0;
+    m_cancelRequest = 0;
+    m_operationId.clear();
+    m_cancelRequested = false;
+}
+
+void PackageManager::onHelperOperationStarted(HelperClient::RequestId request, const QString& operationId)
+{
+    if (m_running != Running::HelperRequest || request != m_request)
+    {
+        return;
+    }
+    m_running = Running::HelperOperation;
+    m_operationId = operationId;
+    spdlog::info("{}", QString("explorer-helper started operation %1").arg(operationId).toStdString());
+    if (m_cancelRequested)
+    {
+        // Cancel was pressed while the authorization dialog was open.
+        m_cancelRequest = m_helper->cancel(operationId);
+    }
+}
+
+void PackageManager::onHelperOutput(const QString& operationId, const QString& line)
+{
+    if (m_running != Running::HelperOperation || operationId != m_operationId)
+    {
+        return;
+    }
+    m_outputTail.append(line + QLatin1Char('\n'));
+    spdlog::debug("{}", QString("Helper output: %1").arg(line).toStdString());
+    emit operationOutput(line + QLatin1Char('\n'));
+}
+
+void PackageManager::onHelperFinished(const QString& operationId, bool success, const QString& message)
+{
+    if (m_running != Running::HelperOperation || operationId != m_operationId)
+    {
+        return;
+    }
+    const QString text = helperOperationMessage(success, m_cancelRequested, message);
+    finishOperation();
+    if (success)
     {
         spdlog::info("Operation completed successfully");
     }
     else
     {
-        spdlog::error("{}",
-                      QString("Operation failed (exit status %1, exit code %2): %3")
-                          .arg(exitStatus == QProcess::NormalExit ? "normal" : "crash")
-                          .arg(exitCode)
-                          .arg(m_outputTail.text())
-                          .toStdString());
+        spdlog::error("{}", QString("Operation failed: %1").arg(message).toStdString());
     }
-    emit operationCompleted(outcome == OperationOutcome::Succeeded, message);
+    emit operationCompleted(success, text);
 }
 
-void PackageManager::onProcessError(QProcess::ProcessError error)
+void PackageManager::onHelperRequestFailed(HelperClient::RequestId request,
+                                           HelperClient::RequestError /*error*/,
+                                           const QString& message)
 {
-    const QString errorString = m_process->errorString();
-    spdlog::error("{}", (QString("Process error: %1").arg(errorString)).toStdString());
-
-    // Crashes also emit finished(), which reports them; only a process that
-    // never started needs reporting here (finished() is not emitted then).
-    if (error == QProcess::FailedToStart)
+    if (m_running == Running::HelperRequest && request == m_request)
     {
+        spdlog::error("{}", QString("explorer-helper refused the operation: %1").arg(message).toStdString());
+        finishOperation();
+        emit operationError(message);
+        return;
+    }
+    if (m_cancelRequest != 0 && request == m_cancelRequest)
+    {
+        // e.g. authorization dismissed: allow another try.
+        spdlog::warn("{}", QString("Cancelling failed: %1").arg(message).toStdString());
+        m_cancelRequest = 0;
         m_cancelRequested = false;
-        emit operationError(tr("Could not start %1: %2. Is it installed?").arg(m_process->program(), errorString));
+        emit operationOutput(tr("\n>>> Could not cancel: %1 <<<\n").arg(message));
     }
 }
 
-void PackageManager::onProcessOutput()
+void PackageManager::onAurOutput(const QString& text)
 {
-    // Since we merged channels, only read stdout (which includes stderr)
-    QString output = m_process->readAll();
-    if (!output.isEmpty())
+    if (m_running == Running::Aur)
     {
-        m_outputTail.append(output);
-        spdlog::debug("{}", (QString("Process output: %1").arg(output.trimmed())).toStdString());
-        emit operationOutput(output);
+        emit operationOutput(text);
     }
+}
+
+void PackageManager::onAurFinished(bool success, const QString& message)
+{
+    if (m_running != Running::Aur)
+    {
+        return;
+    }
+    finishOperation();
+    if (success)
+    {
+        spdlog::info("Operation completed successfully");
+    }
+    emit operationCompleted(success, message);
+}
+
+void PackageManager::onAurFailedToStart(const QString& error)
+{
+    if (m_running != Running::Aur)
+    {
+        return;
+    }
+    finishOperation();
+    emit operationError(error);
 }
 
 void PackageManager::cancelRunningOperation()
 {
-    if (!m_process || m_process->state() == QProcess::NotRunning)
+    if (m_running == Running::Nothing)
     {
         spdlog::warn("No operation is currently running");
         return;
@@ -262,66 +323,27 @@ void PackageManager::cancelRunningOperation()
     m_cancelRequested = true;
     emit operationOutput(tr("\n>>> Cancelling operation... <<<\n"));
 
-    // Only ever signal our own child, never pkill by name: that would hit a
-    // pacman the user runs in a terminal. operationCompleted is emitted once,
-    // from onProcessFinished(), when the child actually exits.
-    const qint64 pid = m_process->processId();
-    if (pid <= 1)
+    // Only ever our own operation, never pkill by name: that would hit a
+    // pacman the user runs in a terminal. operationCompleted follows once the
+    // operation actually ends; pacman finishes a running commit first.
+    switch (m_running)
     {
-        return;
+    case Running::Aur:
+        m_aurBackend->cancel();
+        break;
+    case Running::HelperOperation:
+        spdlog::warn("{}", QString("Asking explorer-helper to cancel %1").arg(m_operationId).toStdString());
+        m_cancelRequest = m_helper->cancel(m_operationId);
+        break;
+    case Running::HelperRequest:
+        // No id yet (authorization pending): cancelled as soon as it starts.
+        break;
+    case Running::Nothing:
+        break;
     }
-
-    // Probe whether we may signal the child ourselves: yay runs as the user,
-    // and pkexec is still signalable by us while it waits for authorization.
-    // Once pkexec has exec'd pacman as root the probe fails with EPERM.
-    if (!m_runningUnderPkexec || ::kill(static_cast<pid_t>(pid), 0) == 0)
-    {
-        spdlog::warn("Sending SIGTERM to the running operation");
-        m_process->terminate();
-        return;
-    }
-    if (errno != EPERM)
-    {
-        return;  // already gone; finished() follows
-    }
-
-    // pacman runs as root in our child's PID. SIGINT makes it release the
-    // transaction and its lock; it is ignored during the commit phase, so a
-    // running commit finishes instead of being torn apart. Never SIGKILL.
-    spdlog::warn("Asking pacman (pid {}) to stop with SIGINT via pkexec", pid);
-    const auto command = PackageCommands::interruptAsRoot(pid);
-    auto* interrupter = new QProcess(this);
-    connect(interrupter,
-            &QProcess::finished,
-            this,
-            [this, interrupter](int exitCode, QProcess::ExitStatus exitStatus)
-            {
-                if (exitStatus != QProcess::NormalExit || exitCode != 0)
-                {
-                    // e.g. authorization dismissed (126): allow another try.
-                    spdlog::warn("Interrupting the operation failed (exit code {})", exitCode);
-                    m_cancelRequested = false;
-                }
-                interrupter->deleteLater();
-            });
-    connect(interrupter,
-            &QProcess::errorOccurred,
-            this,
-            [this, interrupter](QProcess::ProcessError error)
-            {
-                if (error == QProcess::FailedToStart)
-                {
-                    m_cancelRequested = false;
-                    spdlog::error(
-                        "{}",
-                        QString("Could not run pkexec to cancel: %1").arg(interrupter->errorString()).toStdString());
-                    interrupter->deleteLater();
-                }
-            });
-    interrupter->start(command.program, command.arguments);
 }
 
 bool PackageManager::isOperationRunning() const
 {
-    return m_process && m_process->state() != QProcess::NotRunning;
+    return m_running != Running::Nothing;
 }

@@ -5,6 +5,7 @@
 add_library(core STATIC
     alpm_config.cpp
     alpm_config.h
+    aur_backend.h
     aur_dependency_plan.cpp
     aur_dependency_plan.h
     aur_build_job.cpp
@@ -43,6 +44,8 @@ add_library(core STATIC
     safe_link.h
     srcinfo.cpp
     srcinfo.h
+    yay_backend.cpp
+    yay_backend.h
 )
 
 target_include_directories(core PUBLIC ${ALPM_INCLUDE_DIRS})

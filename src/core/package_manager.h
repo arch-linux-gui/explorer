@@ -1,36 +1,39 @@
 #ifndef PACKAGE_MANAGER_H
 #define PACKAGE_MANAGER_H
 
+#include "helper_client.h"
 #include "output_tail.h"
 #include "package_commands.h"
+
 #include <QObject>
-#include <QProcess>
 #include <QString>
-#include <memory>
-#include <mutex>
+
+class AurBackend;
 
 /**
- * @brief Singleton class for managing package operations (install, uninstall, update).
+ * @brief Singleton that runs package operations (install, uninstall, update).
  *
- * Memory Management:
- * - m_process: Owned by std::unique_ptr for RAII-style cleanup and clear ownership
- * - Thread-safe via m_mutex for operation serialization
+ * Repository packages are installed, removed and upgraded by explorer-helper
+ * through HelperClient; the helper asks polkit and runs pacman as root.
+ * AUR packages go to an AurBackend (YayBackend when yay is installed; set
+ * another with setAurBackend()). One operation at a time.
+ *
+ * Every started operation reports operationStarted(), then
+ * operationOutput() chunks (one line each for helper operations), then
+ * exactly one of operationCompleted() (it ran; success or not) or
+ * operationError() (it was refused or could not start; nothing changed).
+ *
+ * Lives on the GUI thread; call it from there only.
  */
 class PackageManager : public QObject
 {
     Q_OBJECT
 
 public:
-    enum class Helper
-    {
-        Pacman,
-        Yay,
-        Paru
-    };
-
     enum class UpgradeScope
     {
-        // yay -Syu when yay is available, otherwise pacman -Syu.
+        // Repositories and AUR packages when an AUR backend is available,
+        // otherwise repositories only.
         IncludingAur,
         // pacman -Syu only: brings the sync DBs and all repo packages up to
         // date, e.g. before installing a single package.
@@ -39,9 +42,8 @@ public:
 
     static PackageManager& instance();
 
-    ~PackageManager() override;
+    ~PackageManager() override = default;
 
-    // Disable copy and move
     PackageManager(const PackageManager&) = delete;
     PackageManager& operator=(const PackageManager&) = delete;
     PackageManager(PackageManager&&) = delete;
@@ -56,10 +58,13 @@ public:
     void updatePackage(const QString& packageName, const QString& repository = QString());
     void updateAllPackages(UpgradeScope scope = UpgradeScope::IncludingAur);
     void cancelRunningOperation();
-    bool isOperationRunning() const;
+    [[nodiscard]] bool isOperationRunning() const;
 
-    Helper getHelper() const { return m_helper; }
-    QString getHelperName() const;
+    // The backend for AUR installs and upgrades, or nullptr if there is none.
+    [[nodiscard]] AurBackend* aurBackend() const { return m_aurBackend; }
+    // Replaces the AUR backend (PackageManager takes Qt ownership; nullptr
+    // disables AUR operations). Not while an operation is running.
+    void setAurBackend(AurBackend* backend);
 
 signals:
     void operationStarted(const QString& message);
@@ -68,29 +73,45 @@ signals:
     void operationError(const QString& error);
 
 private:
+    enum class Running
+    {
+        Nothing,
+        // Waiting for the helper to accept the request (polkit dialog).
+        HelperRequest,
+        HelperOperation,
+        Aur,
+    };
+
     PackageManager();
 
-    void detectHelper();
-    [[nodiscard]] bool isAurViaHelper(const QString& repository) const;
-    void rejectInvalidName(const QString& packageName);
-    void executeCommand(const QString& command, const QStringList& args);
+    [[nodiscard]] static bool isAurRepository(const QString& repository);
+    // Emits operationError and returns false if packageName (unless empty) is
+    // invalid or another operation is running.
+    [[nodiscard]] bool checkCanStart(const QString& packageName);
+    void startHelperOperation(HelperClient::RequestId request, const QString& description);
+    void startAurOperation(const QString& packageName);
+    void finishOperation();
 
-    Helper m_helper = Helper::Pacman;
-    std::unique_ptr<QProcess> m_process;
-    mutable std::mutex m_mutex;
-    // Last lines of merged stdout/stderr, shown when an operation fails.
-    OutputTail m_outputTail;
-    // Set by cancelRunningOperation(); selects the "cancelled" message when
-    // the process finishes. operationCompleted is emitted only from
-    // onProcessFinished().
+    void onHelperOperationStarted(HelperClient::RequestId request, const QString& operationId);
+    void onHelperOutput(const QString& operationId, const QString& line);
+    void onHelperFinished(const QString& operationId, bool success, const QString& message);
+    void
+    onHelperRequestFailed(HelperClient::RequestId request, HelperClient::RequestError error, const QString& message);
+    void onAurOutput(const QString& text);
+    void onAurFinished(bool success, const QString& message);
+    void onAurFailedToStart(const QString& error);
+
+    HelperClient* m_helper;
+    AurBackend* m_aurBackend = nullptr;
+
+    Running m_running = Running::Nothing;
+    HelperClient::RequestId m_request = 0;
+    HelperClient::RequestId m_cancelRequest = 0;
+    QString m_operationId;
+    // Set by cancelRunningOperation(); selects the "cancelled" message.
     bool m_cancelRequested = false;
-    // pkexec's own exit codes (126/127) mean authorization failed.
-    bool m_runningUnderPkexec = false;
-
-private slots:
-    void onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus);
-    void onProcessError(QProcess::ProcessError error);
-    void onProcessOutput();
+    // Last output lines, for the logs.
+    OutputTail m_outputTail;
 };
 
 #endif  // PACKAGE_MANAGER_H

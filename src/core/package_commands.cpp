@@ -9,7 +9,8 @@ namespace
 {
 
 // Options that make yay non-interactive (there is no terminal to answer its
-// menus) and route its privileged pacman calls through polkit.
+// menus). yay runs as the user and elevates only its own pacman calls: the
+// one remaining pkexec use, removed when AUR builds move into explorer.
 QStringList yayCommonArgs()
 {
     return {
@@ -25,34 +26,14 @@ bool isValidPackageName(const QString& name)
     return pattern.match(name).hasMatch();
 }
 
-Command install(const QString& packageName, bool useAurHelper)
+Command yayInstall(const QString& packageName)
 {
-    if (useAurHelper)
-    {
-        // Not under pkexec: yay/makepkg must run as the user.
-        return { "yay", QStringList { "-S" } + yayCommonArgs() + QStringList { "--", packageName } };
-    }
-    return { "pkexec", { "pacman", "-S", "--noconfirm", "--", packageName } };
+    return { "yay", QStringList { "-S" } + yayCommonArgs() + QStringList { "--", packageName } };
 }
 
-Command uninstall(const QString& packageName, RemoveMode mode)
+Command yayUpgradeAll()
 {
-    const QString removeFlags = (mode == RemoveMode::Force) ? QStringLiteral("-Rdd") : QStringLiteral("-Rs");
-    return { "pkexec", { "pacman", removeFlags, "--noconfirm", "--", packageName } };
-}
-
-Command upgradeAll(bool useAurHelper)
-{
-    if (useAurHelper)
-    {
-        return { "yay", QStringList { "-Syu" } + yayCommonArgs() };
-    }
-    return { "pkexec", { "pacman", "-Syu", "--noconfirm" } };
-}
-
-Command interruptAsRoot(qint64 pid)
-{
-    return { "pkexec", { "kill", "-s", "INT", "--", QString::number(pid) } };
+    return { "yay", QStringList { "-Syu" } + yayCommonArgs() };
 }
 
 }  // namespace PackageCommands
