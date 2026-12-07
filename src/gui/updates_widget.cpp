@@ -2,7 +2,9 @@
 #include "../core/alpm_wrapper.h"
 #include "../core/aur_helper.h"
 #include "../core/package_manager.h"
+#include "../core/partial_upgrade.h"
 #include "../utils/logging.h"
+#include "partial_upgrade_prompt.h"
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QMessageBox>
@@ -372,10 +374,29 @@ void UpdatesWidget::onUpdateSingle(const UpdateInfo& info)
                                        QString("Are you sure you want to update %1?").arg(info.name),
                                        QMessageBox::Yes | QMessageBox::No);
 
-    if (reply == QMessageBox::Yes)
+    if (reply != QMessageBox::Yes)
     {
-        PackageManager::instance().updatePackage(info.name, info.repository);
+        return;
     }
+
+    // Updating one repo package while others are pending is a partial upgrade.
+    const QStringList pending = PartialUpgrade::otherPendingRepoUpdates(info.name, info.repository, m_updates);
+    if (!pending.isEmpty())
+    {
+        switch (askAboutPartialUpgrade(this, info.name, pending, tr("Update Only This Package")))
+        {
+        case PartialUpgradeChoice::UpgradeSystemFirst:
+            // A full repo upgrade includes this package's update.
+            PackageManager::instance().updateAllPackages(PackageManager::UpgradeScope::RepositoriesOnly);
+            return;
+        case PartialUpgradeChoice::Continue:
+            break;
+        case PartialUpgradeChoice::Cancel:
+            return;
+        }
+    }
+
+    PackageManager::instance().updatePackage(info.name, info.repository);
 }
 
 QString UpdatesWidget::formatSize(qint64 bytes)

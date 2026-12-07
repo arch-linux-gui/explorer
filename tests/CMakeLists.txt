@@ -7,6 +7,7 @@ add_executable(explorer_tests
     test_output_tail.cpp
     test_package_commands.cpp
     test_pacman_conf.cpp
+    test_partial_upgrade.cpp
     test_progress_parser.cpp
     test_safe_link.cpp
 )

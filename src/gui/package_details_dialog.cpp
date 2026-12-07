@@ -1,9 +1,11 @@
 #include "package_details_dialog.h"
 #include "../core/alpm_wrapper.h"
 #include "../core/package_manager.h"
+#include "../core/partial_upgrade.h"
 #include "../core/progress_parser.h"
 #include "../core/safe_link.h"
 #include "../utils/logging.h"
+#include "partial_upgrade_prompt.h"
 #include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
@@ -24,6 +26,7 @@
 #include <QTextEdit>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <QtConcurrent>
 
 PackageDetailsDialog::PackageDetailsDialog(const PackageInfo& info, QWidget* parent)
     : QDialog(parent)
@@ -47,6 +50,7 @@ PackageDetailsDialog::PackageDetailsDialog(const PackageInfo& info, QWidget* par
     , m_logViewer(new QTextEdit(this))
     , m_toggleLogButton(new QPushButton("Show Logs", this))
     , m_logWidget(new QWidget(this))
+    , m_updatesWatcher(new QFutureWatcher<QVector<UpdateInfo>>(this))
 {
 
     setupUi();
@@ -66,6 +70,10 @@ PackageDetailsDialog::PackageDetailsDialog(const PackageInfo& info, QWidget* par
             &PackageDetailsDialog::onOperationCompleted);
     connect(
         &PackageManager::instance(), &PackageManager::operationError, this, &PackageDetailsDialog::onOperationError);
+    connect(m_updatesWatcher,
+            &QFutureWatcher<QVector<UpdateInfo>>::finished,
+            this,
+            &PackageDetailsDialog::onPendingUpdatesChecked);
 }
 
 void PackageDetailsDialog::setupUi()
@@ -440,18 +448,70 @@ void PackageDetailsDialog::onInstall()
                                        QString("Are you sure you want to install %1?").arg(m_info.name),
                                        QMessageBox::Yes | QMessageBox::No);
 
-    if (reply == QMessageBox::Yes)
+    if (reply != QMessageBox::Yes)
     {
-        spdlog::info("{}", (QString("Installing package: %1").arg(m_info.name)).toStdString());
-
-        // Disable buttons during operation
-        m_installButton->setEnabled(false);
-        m_uninstallButton->setEnabled(false);
-        m_launchButton->setEnabled(false);
-        m_closeButton->setEnabled(false);
-
-        PackageManager::instance().installPackage(m_info.name, m_info.repository);
+        return;
     }
+
+    // Disable buttons while checking and during the operation
+    m_installButton->setEnabled(false);
+    m_uninstallButton->setEnabled(false);
+    m_launchButton->setEnabled(false);
+
+    if (!PartialUpgrade::isRepoPackage(m_info.repository))
+    {
+        startInstall();
+        return;
+    }
+
+    // Partial-upgrade guardrail: look for pending repo updates (local sync
+    // DBs only, no network) off the GUI thread, then decide.
+    m_updatesWatcher->setFuture(QtConcurrent::run([]() { return AlpmWrapper::instance().getAvailableUpdates(); }));
+}
+
+void PackageDetailsDialog::onPendingUpdatesChecked()
+{
+    if (!isVisible())
+    {
+        return;
+    }
+
+    const QStringList pending
+        = PartialUpgrade::otherPendingRepoUpdates(m_info.name, m_info.repository, m_updatesWatcher->result());
+    if (pending.isEmpty())
+    {
+        startInstall();
+        return;
+    }
+
+    switch (askAboutPartialUpgrade(this, m_info.name, pending, tr("Install Anyway")))
+    {
+    case PartialUpgradeChoice::UpgradeSystemFirst:
+        spdlog::info("{}", QString("Upgrading the system before installing %1").arg(m_info.name).toStdString());
+        m_closeButton->setEnabled(false);
+        m_installAfterUpgrade = true;
+        PackageManager::instance().updateAllPackages(PackageManager::UpgradeScope::RepositoriesOnly);
+        break;
+    case PartialUpgradeChoice::Continue:
+        spdlog::warn("{}", QString("Installing %1 despite pending updates").arg(m_info.name).toStdString());
+        startInstall();
+        break;
+    case PartialUpgradeChoice::Cancel:
+        updateButtonStates();
+        break;
+    }
+}
+
+void PackageDetailsDialog::startInstall()
+{
+    spdlog::info("{}", (QString("Installing package: %1").arg(m_info.name)).toStdString());
+
+    m_installButton->setEnabled(false);
+    m_uninstallButton->setEnabled(false);
+    m_launchButton->setEnabled(false);
+    m_closeButton->setEnabled(false);
+
+    PackageManager::instance().installPackage(m_info.name, m_info.repository);
 }
 
 void PackageDetailsDialog::onUninstall()
@@ -621,6 +681,19 @@ void PackageDetailsDialog::onOperationCompleted(bool success, const QString& mes
 
     hideProgress();
 
+    if (m_installAfterUpgrade)
+    {
+        m_installAfterUpgrade = false;
+        if (success)
+        {
+            // Started from the event loop rather than from inside the
+            // finished() signal of the process that just ended.
+            spdlog::info("{}", QString("System upgraded; installing %1").arg(m_info.name).toStdString());
+            QMetaObject::invokeMethod(this, &PackageDetailsDialog::startInstall, Qt::QueuedConnection);
+            return;
+        }
+    }
+
     // Re-enable close button
     m_closeButton->setEnabled(true);
 
@@ -636,6 +709,8 @@ void PackageDetailsDialog::onOperationCompleted(bool success, const QString& mes
 
 void PackageDetailsDialog::onOperationError(const QString& error)
 {
+    m_installAfterUpgrade = false;
+
     // Refresh ALPM state (best-effort)
     AlpmWrapper::instance().release();
     AlpmWrapper::instance().initialize();

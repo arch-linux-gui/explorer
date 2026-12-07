@@ -16,6 +16,8 @@ add_library(gui STATIC
     package_card.h
     package_details_dialog.cpp
     package_details_dialog.h
+    partial_upgrade_prompt.cpp
+    partial_upgrade_prompt.h
     ${CMAKE_SOURCE_DIR}/resources.qrc
 )
 

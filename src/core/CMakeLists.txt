@@ -16,6 +16,8 @@ add_library(core STATIC
     package_manager.h
     pacman_conf.cpp
     pacman_conf.h
+    partial_upgrade.cpp
+    partial_upgrade.h
     progress_parser.cpp
     progress_parser.h
     safe_link.cpp
