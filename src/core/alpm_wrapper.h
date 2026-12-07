@@ -3,6 +3,7 @@
 
 #include "../utils/types.h"
 #include "alpm_config.h"
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -47,6 +48,9 @@ public:
     QVector<PackageInfo> searchPackages(const QString& query);
     QVector<PackageInfo> getInstalledPackages();
     bool isPackageInstalled(const QString& packageName);
+    // Names of all installed packages, in one pass over the local DB. Call it
+    // once (on a worker thread) instead of isPackageInstalled() per item.
+    QSet<QString> installedPackageNames();
     PackageInfo getPackageInfo(const QString& packageName);
     // For each installed package, the first sync DB that has it decides (as
     // in pacman); an update is reported only if that version is newer.

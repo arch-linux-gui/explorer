@@ -230,6 +230,13 @@ TEST_CASE("AlpmWrapper dependency lookups honour provides and versions", "[alpm_
         REQUIRE(foreign[0].name == "my-aur-tool");
         REQUIRE(foreign[0].version == "0.1-1");
     }
+
+    SECTION("installed names in one pass")
+    {
+        const QSet<QString> names = alpm.installedPackageNames();
+        REQUIRE(names == QSet<QString> { "glibc", "libfoo", "my-aur-tool" });
+        REQUIRE_FALSE(names.contains("rust"));
+    }
 }
 
 TEST_CASE("AlpmWrapper lookups are safe before initialize", "[alpm_wrapper]")
@@ -238,4 +245,5 @@ TEST_CASE("AlpmWrapper lookups are safe before initialize", "[alpm_wrapper]")
     REQUIRE_FALSE(AlpmWrapper::instance().isSatisfiedLocally("glibc"));
     REQUIRE(AlpmWrapper::instance().findSyncSatisfier("glibc").isEmpty());
     REQUIRE(AlpmWrapper::instance().getForeignPackages().isEmpty());
+    REQUIRE(AlpmWrapper::instance().installedPackageNames().isEmpty());
 }
