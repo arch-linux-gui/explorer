@@ -12,6 +12,7 @@ add_library(core STATIC
     alpm_wrapper.h
     atomic_file.cpp
     atomic_file.h
+    combined_request.h
     aur_helper.cpp
     aur_helper.h
     aur_rpc.cpp
@@ -32,6 +33,8 @@ add_library(core STATIC
     partial_upgrade.h
     progress_parser.cpp
     progress_parser.h
+    result_view.cpp
+    result_view.h
     safe_link.cpp
     safe_link.h
     srcinfo.cpp
