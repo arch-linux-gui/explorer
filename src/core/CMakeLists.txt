@@ -44,6 +44,8 @@ add_library(core STATIC
     safe_link.h
     srcinfo.cpp
     srcinfo.h
+    transaction_preview.cpp
+    transaction_preview.h
     yay_backend.cpp
     yay_backend.h
 )
