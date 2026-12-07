@@ -4,6 +4,7 @@
 add_executable(explorer_tests
     test_alpm_wrapper.cpp
     test_aur_helper.cpp
+    test_aur_rpc.cpp
     test_operation_outcome.cpp
     test_output_tail.cpp
     test_package_commands.cpp

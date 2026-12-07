@@ -8,6 +8,8 @@ add_library(core STATIC
     alpm_wrapper.h
     aur_helper.cpp
     aur_helper.h
+    aur_rpc.cpp
+    aur_rpc.h
     operation_outcome.cpp
     operation_outcome.h
     output_tail.cpp

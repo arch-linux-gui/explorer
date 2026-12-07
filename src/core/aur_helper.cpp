@@ -1,5 +1,6 @@
 #include "aur_helper.h"
 #include "../utils/logging.h"
+#include "aur_rpc.h"
 #include <QDateTime>
 #include <QEventLoop>
 #include <QJsonArray>
@@ -235,7 +236,7 @@ QVector<UpdateInfo> AurHelper::checkAurUpdates(std::stop_token stopToken)
             if (!results.isEmpty())
             {
                 QString newVersion = results[0].toObject()["Version"].toString();
-                if (newVersion != version)
+                if (AurRpc::isNewerVersion(newVersion, version))
                 {
                     UpdateInfo update;
                     update.name = name;
