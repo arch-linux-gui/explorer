@@ -274,9 +274,17 @@ TEST_CASE("previewRemove follows pacman -Rs and -Rdd", "[transaction_preview]")
     {
         const TransactionPreview preview = alpm.previewRemove({ "libshared" }, false);
         REQUIRE(preview.outcome == Outcome::WillFail);
-        REQUIRE(anyContains(preview.errors, "app depends on libshared"));
-        REQUIRE(anyContains(preview.errors, "other depends on libshared"));
+        REQUIRE(preview.errors.size() == 1);
+        REQUIRE(anyContains(preview.errors, "libshared would be removed, but 2 installed packages depend on it"));
+        REQUIRE((anyContains(preview.errors, "app, other") || anyContains(preview.errors, "other, app")));
         REQUIRE(preview.removals.isEmpty());
+    }
+
+    SECTION("a single dependent is named")
+    {
+        const TransactionPreview preview = alpm.previewRemove({ "libdep" }, false);
+        REQUIRE(preview.outcome == Outcome::WillFail);
+        REQUIRE(preview.errors == QStringList { "libdep would be removed, but app depends on it." });
     }
 
     SECTION("force removal skips the check and names what it breaks")

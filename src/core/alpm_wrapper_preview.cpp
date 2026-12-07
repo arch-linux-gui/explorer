@@ -2,7 +2,9 @@
 // libalpm transaction and describe it. See transaction_preview.h.
 #include "../utils/logging.h"
 #include "alpm_wrapper.h"
+#include "partial_upgrade.h"
 #include <QCoreApplication>
+#include <QHash>
 #include <QSet>
 #include <cstdlib>
 #include <memory>
@@ -172,6 +174,11 @@ QStringList describePrepareFailure(alpm_errno_t error, const PrepareData& data, 
     switch (error)
     {
     case ALPM_ERR_UNSATISFIED_DEPS:
+    {
+        // A removal can break hundreds of packages (try glibc): one line per
+        // removed dependency, with the dependents summarised.
+        QStringList brokenDeps;
+        QHash<QString, QStringList> dependents;
         for (alpm_list_t* i = data.list(); i; i = i->next)
         {
             const auto* miss = static_cast<alpm_depmissing_t*>(i->data);
@@ -179,8 +186,11 @@ QStringList describePrepareFailure(alpm_errno_t error, const PrepareData& data, 
             const QString dep = depString(miss->depend);
             if (remove)
             {
-                messages.append(tr("%1 depends on %2, which would be removed. Remove %1 too, or force the removal.")
-                                    .arg(target, dep));
+                if (!dependents.contains(dep))
+                {
+                    brokenDeps.append(dep);
+                }
+                dependents[dep].append(target);
             }
             else if (miss->causingpkg)
             {
@@ -192,7 +202,18 @@ QStringList describePrepareFailure(alpm_errno_t error, const PrepareData& data, 
                 messages.append(tr("%1 needs %2, which no enabled repository provides.").arg(target, dep));
             }
         }
+        for (const QString& dep : std::as_const(brokenDeps))
+        {
+            const QStringList& needers = dependents[dep];
+            messages.append(needers.size() == 1
+                                ? tr("%1 would be removed, but %2 depends on it.").arg(dep, needers.first())
+                                : tr("%1 would be removed, but %2 installed packages depend on it: %3.")
+                                      .arg(dep)
+                                      .arg(needers.size())
+                                      .arg(PartialUpgrade::summarizeNames(needers, 10)));
+        }
         break;
+    }
     case ALPM_ERR_CONFLICTING_DEPS:
         for (alpm_list_t* i = data.list(); i; i = i->next)
         {
@@ -407,7 +428,7 @@ TransactionPreview AlpmWrapper::previewLocked(const QStringList& targets, bool r
             if (!broken.isEmpty())
             {
                 preview.notes.append(tr("These installed packages depend on %1 and may stop working: %2.")
-                                         .arg(pkgName(pkg), broken.join(QStringLiteral(", "))));
+                                         .arg(pkgName(pkg), PartialUpgrade::summarizeNames(broken, 10)));
             }
         }
     }
