@@ -6,6 +6,7 @@
 #include "../core/safe_link.h"
 #include "../utils/logging.h"
 #include "partial_upgrade_prompt.h"
+#include "transaction_preview_dialog.h"
 #include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
@@ -443,6 +444,18 @@ void PackageDetailsDialog::updateButtonStates()
 
 void PackageDetailsDialog::onInstall()
 {
+    if (PartialUpgrade::isRepoPackage(m_info.repository))
+    {
+        // Confirmed in the transaction preview, after the partial-upgrade
+        // guardrail: look for pending repo updates (local sync DBs only, no
+        // network) off the GUI thread, then decide.
+        m_installButton->setEnabled(false);
+        m_uninstallButton->setEnabled(false);
+        m_launchButton->setEnabled(false);
+        m_updatesWatcher->setFuture(QtConcurrent::run([]() { return AlpmWrapper::instance().getAvailableUpdates(); }));
+        return;
+    }
+
     auto reply = QMessageBox::question(this,
                                        "Install Package",
                                        QString("Are you sure you want to install %1?").arg(m_info.name),
@@ -458,15 +471,7 @@ void PackageDetailsDialog::onInstall()
     m_uninstallButton->setEnabled(false);
     m_launchButton->setEnabled(false);
 
-    if (!PartialUpgrade::isRepoPackage(m_info.repository))
-    {
-        startInstall();
-        return;
-    }
-
-    // Partial-upgrade guardrail: look for pending repo updates (local sync
-    // DBs only, no network) off the GUI thread, then decide.
-    m_updatesWatcher->setFuture(QtConcurrent::run([]() { return AlpmWrapper::instance().getAvailableUpdates(); }));
+    startInstall();
 }
 
 void PackageDetailsDialog::onPendingUpdatesChecked()
@@ -480,7 +485,7 @@ void PackageDetailsDialog::onPendingUpdatesChecked()
         = PartialUpgrade::otherPendingRepoUpdates(m_info.name, m_info.repository, m_updatesWatcher->result());
     if (pending.isEmpty())
     {
-        startInstall();
+        previewInstall();
         return;
     }
 
@@ -494,12 +499,29 @@ void PackageDetailsDialog::onPendingUpdatesChecked()
         break;
     case PartialUpgradeChoice::Continue:
         spdlog::warn("{}", QString("Installing %1 despite pending updates").arg(m_info.name).toStdString());
-        startInstall();
+        previewInstall();
         break;
     case PartialUpgradeChoice::Cancel:
         updateButtonStates();
         break;
     }
+}
+
+void PackageDetailsDialog::previewInstall()
+{
+    auto* preview = new TransactionPreviewDialog(TransactionPreviewDialog::Operation::Install, { m_info.name }, this);
+    preview->setAttribute(Qt::WA_DeleteOnClose);
+    connect(preview, &QDialog::accepted, this, &PackageDetailsDialog::startInstall);
+    connect(preview,
+            &QDialog::rejected,
+            this,
+            [this]()
+            {
+                updateButtonStates();
+                // Disabled while "Upgrade System First" ran.
+                m_closeButton->setEnabled(true);
+            });
+    preview->open();
 }
 
 void PackageDetailsDialog::startInstall()
@@ -545,6 +567,21 @@ void PackageDetailsDialog::onUninstall()
         return;
     }
 
+    previewRemove(mode);
+}
+
+void PackageDetailsDialog::previewRemove(PackageCommands::RemoveMode mode)
+{
+    const auto operation = mode == PackageCommands::RemoveMode::Force ? TransactionPreviewDialog::Operation::ForceRemove
+                                                                      : TransactionPreviewDialog::Operation::Remove;
+    auto* preview = new TransactionPreviewDialog(operation, { m_info.name }, this);
+    preview->setAttribute(Qt::WA_DeleteOnClose);
+    connect(preview, &QDialog::accepted, this, [this, mode]() { startUninstall(mode); });
+    preview->open();
+}
+
+void PackageDetailsDialog::startUninstall(PackageCommands::RemoveMode mode)
+{
     spdlog::info("{}", (QString("Uninstalling package: %1").arg(m_info.name)).toStdString());
 
     // Disable buttons during operation
@@ -685,7 +722,7 @@ void PackageDetailsDialog::onOperationCompleted(bool success, const QString& mes
             // Started from the event loop rather than from inside the
             // finished() signal of the process that just ended.
             spdlog::info("{}", QString("System upgraded; installing %1").arg(m_info.name).toStdString());
-            QMetaObject::invokeMethod(this, &PackageDetailsDialog::startInstall, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(this, &PackageDetailsDialog::previewInstall, Qt::QueuedConnection);
             return;
         }
     }

@@ -1,6 +1,7 @@
 #ifndef PACKAGE_DETAILS_DIALOG_H
 #define PACKAGE_DETAILS_DIALOG_H
 
+#include "../core/package_commands.h"
 #include "../utils/types.h"
 #include <QDialog>
 #include <QFutureWatcher>
@@ -36,7 +37,12 @@ private:
     bool verifyDesktopFile(const QString& desktopFilePath, const QStringList& nameVariants) const;
     void launchApplication();
     [[nodiscard]] bool confirmForceRemove();
+    // Repository install: transaction preview, then startInstall().
+    void previewInstall();
     void startInstall();
+    // Removal: transaction preview, then startUninstall(mode).
+    void previewRemove(PackageCommands::RemoveMode mode);
+    void startUninstall(PackageCommands::RemoveMode mode);
 
     PackageInfo m_info;
     bool m_isInstalled = false;
