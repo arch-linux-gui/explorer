@@ -1,15 +1,14 @@
-#include "appstore_daemon.h"
+#include "helper_service.h"
 #include <QCoreApplication>
 #include <QDBusConnection>
 #include <QDBusError>
 #include <QDebug>
 
-int
-main( int argc, char* argv[] )
+int main(int argc, char* argv[])
 {
-    QCoreApplication app( argc, argv );
+    QCoreApplication app(argc, argv);
 
-    if ( !QDBusConnection::systemBus().isConnected() )
+    if (!QDBusConnection::systemBus().isConnected())
     {
         qCritical() << "Cannot connect to the D-Bus system bus.\n"
                     << "To start it, run:\n"
@@ -17,25 +16,25 @@ main( int argc, char* argv[] )
         return 1;
     }
 
-    AppStoreDaemon daemon;
+    HelperService daemon;
 
     // Register our object
-    if ( !QDBusConnection::systemBus().registerObject( "/org/arkalinuxgui/AppStore",
-                                                       &daemon,
-                                                       QDBusConnection::ExportAllSlots
-                                                           | QDBusConnection::ExportAllSignals ) )
+    if (!QDBusConnection::systemBus().registerObject("/org/arkalinuxgui/Explorer1",
+                                                     &daemon,
+                                                     QDBusConnection::ExportAllSlots
+                                                         | QDBusConnection::ExportAllSignals))
     {
         qCritical() << "Cannot register D-Bus object:" << QDBusConnection::systemBus().lastError().message();
         return 1;
     }
 
     // Register the service name
-    if ( !QDBusConnection::systemBus().registerService( "org.arkalinuxgui.AppStore" ) )
+    if (!QDBusConnection::systemBus().registerService("org.arkalinuxgui.Explorer1"))
     {
         qCritical() << "Cannot set D-Bus service name:" << QDBusConnection::systemBus().lastError().message();
         return 1;
     }
 
-    qDebug() << "AppStore daemon started successfully. Listening for D-Bus requests...";
+    qDebug() << "explorer-helper started successfully. Listening for D-Bus requests...";
     return app.exec();
 }

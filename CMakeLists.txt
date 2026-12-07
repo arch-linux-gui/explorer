@@ -10,12 +10,18 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
+# Arch installs libexec helpers under /usr/lib (explorer-helper goes to
+# /usr/lib/explorer/). Set before anything includes GNUInstallDirs, so a
+# packager's -DCMAKE_INSTALL_LIBEXECDIR still wins.
+set(CMAKE_INSTALL_LIBEXECDIR "lib" CACHE PATH "Program executables (LIBEXECDIR)")
+
 find_package(Qt6 REQUIRED COMPONENTS
     Core
     Gui
     Widgets
     Network
     Concurrent
+    DBus
 )
 
 find_package(PkgConfig REQUIRED)
@@ -26,6 +32,7 @@ find_package(spdlog REQUIRED)
 add_subdirectory(src/utils)
 add_subdirectory(src/core)
 add_subdirectory(src/gui)
+add_subdirectory(src/daemon)
 
 # Defines BUILD_TESTING (default ON) and calls enable_testing().
 include(CTest)

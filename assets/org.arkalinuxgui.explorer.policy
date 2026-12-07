@@ -7,7 +7,8 @@
   <vendor_url>https://archlinuxgui.in/</vendor_url>
   <icon_name>system-software-install</icon_name>
 
-  <action id="org.arkalinuxgui.appstore.manage-packages">
+  <!-- Install, Remove, Upgrade, InstallBuilt, Cancel, RemoveStaleLock -->
+  <action id="org.arkalinuxgui.explorer.manage-packages">
     <description>Manage software packages</description>
     <message>Authentication is required to install, remove, or update software</message>
     <defaults>
@@ -17,13 +18,14 @@
     </defaults>
   </action>
 
-  <action id="org.arkalinuxgui.appstore.manage-config">
-    <description>Manage software repositories configuration</description>
-    <message>Authentication is required to modify software repositories</message>
+  <!-- SetRepositoryEnabled: rare and system-wide, so never remembered -->
+  <action id="org.arkalinuxgui.explorer.configure-repositories">
+    <description>Configure software repositories</description>
+    <message>Authentication is required to enable or disable software repositories</message>
     <defaults>
-      <allow_any>auth_admin_keep</allow_any>
-      <allow_inactive>auth_admin_keep</allow_inactive>
-      <allow_active>auth_admin_keep</allow_active>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
     </defaults>
   </action>
 </policyconfig>

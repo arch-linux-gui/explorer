@@ -1,0 +1,11 @@
+[Unit]
+Description=Explorer package management helper
+
+[Service]
+Type=dbus
+BusName=org.arkalinuxgui.Explorer1
+ExecStart=@EXPLORER_HELPER_PATH@
+# The helper exits by itself after about a minute without work. Stopping the
+# unit must not take a running pacman down with it: pacman cannot be safely
+# killed mid-transaction, so only the helper process is signalled.
+KillMode=process
