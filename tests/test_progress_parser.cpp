@@ -12,6 +12,15 @@ TEST_CASE("parseOperationProgress recognizes status keywords", "[progress_parser
     REQUIRE_FALSE(parseOperationProgress("some unrelated line").statusText.has_value());
 }
 
+TEST_CASE("parseOperationProgress shows AUR pipeline stages as they are", "[progress_parser]")
+{
+    const auto stage = parseOperationProgress(">> Building foo 1.0-1 with makepkg as your user (1 of 2)\n");
+    REQUIRE(stage.statusText == "Building foo 1.0-1 with makepkg as your user (1 of 2)");
+    REQUIRE_FALSE(stage.progressPercent.has_value());
+    REQUIRE(parseOperationProgress(">> Executing: pacman -Syu --noconfirm (explorer-helper)\n").statusText
+            == std::nullopt);
+}
+
 TEST_CASE("parseOperationProgress extracts (n/total) package progress", "[progress_parser]")
 {
     const auto result = parseOperationProgress("(2/5) checking package integrity");

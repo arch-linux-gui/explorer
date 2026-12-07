@@ -19,6 +19,8 @@ struct ProgressParseResult
     std::optional<int> progressPercent;
 };
 
+// A line starting with ">> " (an AUR pipeline stage) becomes the status text
+// as it is, except ">> Executing: ...".
 ProgressParseResult parseOperationProgress(const QString& output);
 
 #endif  // PROGRESS_PARSER_H
