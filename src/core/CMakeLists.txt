@@ -19,6 +19,8 @@ add_library(core STATIC
     helper_client.cpp
     helper_client.h
     helper_dbus.h
+    helper_operations.cpp
+    helper_operations.h
     aur_helper.cpp
     aur_helper.h
     aur_rpc.cpp
