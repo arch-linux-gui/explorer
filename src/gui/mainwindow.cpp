@@ -1,8 +1,11 @@
 #include "mainwindow.h"
 #include "../core/alpm_wrapper.h"
+#include "../core/aur_pipeline_backend.h"
+#include "../core/package_manager.h"
 #include "../utils/logging.h"
 #include "home_widget.h"
 #include "installed_widget.h"
+#include "pkgbuild_review_dialog.h"
 #include "search_widget.h"
 #include "settings_widget.h"
 #include "updates_widget.h"
@@ -29,6 +32,7 @@ MainWindow::MainWindow(QWidget* parent)
 
     setupUi();
     loadStyleSheet();
+    setupAurBackend();
 
     spdlog::info("MainWindow created successfully");
 }
@@ -92,6 +96,61 @@ void MainWindow::setupUi()
     createMenuBar();
 }
 
+void MainWindow::setupAurBackend()
+{
+    auto* backend = new AurPipelineBackend();
+    m_aurBackend = backend;
+    connect(backend, &AurPipelineBackend::reviewRequested, this, &MainWindow::showPkgbuildReview);
+    connect(backend,
+            &AurPipelineBackend::reviewWithdrawn,
+            this,
+            [this](quint64 reviewId)
+            {
+                if (m_reviewDialog && m_reviewDialog->reviewId() == reviewId)
+                {
+                    m_reviewDialog->disconnect(this);
+                    m_reviewDialog->close();
+                }
+            });
+    PackageManager::instance().setAurBackend(backend);
+}
+
+void MainWindow::showPkgbuildReview(const AurReview& review)
+{
+    if (m_reviewDialog)
+    {
+        m_reviewDialog->disconnect(this);
+        m_reviewDialog->close();
+    }
+
+    // On top of the dialog that started the operation (package details).
+    QWidget* parent = QApplication::activeModalWidget();
+    auto* dialog = new PkgbuildReviewDialog(review, parent ? parent : this);
+    m_reviewDialog = dialog;
+    const quint64 reviewId = review.id;
+    connect(dialog,
+            &QDialog::accepted,
+            this,
+            [this, reviewId]()
+            {
+                if (m_aurBackend)
+                {
+                    m_aurBackend->acceptReview(reviewId);
+                }
+            });
+    connect(dialog,
+            &QDialog::rejected,
+            this,
+            [this, reviewId]()
+            {
+                if (m_aurBackend)
+                {
+                    m_aurBackend->rejectReview(reviewId);
+                }
+            });
+    dialog->open();
+}
+
 void MainWindow::createMenuBar()
 {
     auto* fileMenu = menuBar()->addMenu("&File");
@@ -100,6 +159,7 @@ void MainWindow::createMenuBar()
     refreshAction->setShortcut(QKeySequence::Refresh);
     connect(refreshAction,
             &QAction::triggered,
+            this,
             [this]()
             {
                 int currentIndex = m_tabWidget->currentIndex();
@@ -134,6 +194,7 @@ void MainWindow::createMenuBar()
     auto* aboutAction = new QAction("&About", this);
     connect(aboutAction,
             &QAction::triggered,
+            this,
             [this]()
             {
                 QMessageBox::about(this,

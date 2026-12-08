@@ -1,10 +1,10 @@
 #include "search_widget.h"
 #include "../core/alpm_wrapper.h"
 #include "../core/aur_helper.h"
+#include "../core/result_view.h"
 #include "../utils/logging.h"
-#include "package_card.h"
-#include "package_details_dialog.h"
-#include <QEventLoop>
+#include "package_details_launcher.h"
+#include "package_grid.h"
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QVBoxLayout>
@@ -16,16 +16,19 @@ SearchWidget::SearchWidget(QWidget* parent)
     , m_searchButton(new QPushButton("Search", this))
     , m_filterCombo(new QComboBox(this))
     , m_scrollArea(new QScrollArea(this))
-    , m_contentWidget(new QWidget())
-    , m_gridLayout(new QGridLayout(m_contentWidget))
+    , m_grid(new PackageGrid())
     , m_statusLabel(new QLabel(this))
-    , m_aurHelper(std::make_unique<AurHelper>(this))
+    , m_repoWatcher(new QFutureWatcher<RepoSearch>(this))
+    , m_aurHelper(new AurHelper(this))
+    , m_detailsLauncher(new PackageDetailsLauncher(this))
 {
 
     setupUi();
 
-    connect(m_aurHelper.get(), &AurHelper::searchCompleted, this, &SearchWidget::onAurSearchCompleted);
-    connect(m_aurHelper.get(), &AurHelper::error, this, &SearchWidget::onAurSearchError);
+    connect(m_repoWatcher, &QFutureWatcher<RepoSearch>::finished, this, &SearchWidget::onRepoSearchFinished);
+    connect(m_aurHelper, &AurHelper::searchReceived, this, &SearchWidget::onAurSearchReceived);
+    connect(m_aurHelper, &AurHelper::searchFailed, this, &SearchWidget::onAurSearchFailed);
+    connect(m_grid, &PackageGrid::packageClicked, m_detailsLauncher, &PackageDetailsLauncher::open);
 }
 
 void SearchWidget::setupUi()
@@ -65,16 +68,15 @@ void SearchWidget::setupUi()
 
     // Status label
     m_statusLabel->setAlignment(Qt::AlignCenter);
+    m_statusLabel->setTextFormat(Qt::PlainText);  // may carry AUR error text
+    m_statusLabel->setWordWrap(true);
     m_statusLabel->hide();
     mainLayout->addWidget(m_statusLabel);
 
     // Results area
-    m_scrollArea->setWidget(m_contentWidget);
+    m_scrollArea->setWidget(m_grid);
     m_scrollArea->setWidgetResizable(true);
     m_scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-
-    m_gridLayout->setSpacing(15);
-    m_gridLayout->setContentsMargins(10, 10, 10, 10);
 
     mainLayout->addWidget(m_scrollArea);
     setLayout(mainLayout);
@@ -82,7 +84,7 @@ void SearchWidget::setupUi()
 
 void SearchWidget::onSearchClicked()
 {
-    QString query = m_searchInput->text().trimmed();
+    const QString query = m_searchInput->text().trimmed();
 
     if (query.isEmpty())
     {
@@ -91,189 +93,139 @@ void SearchWidget::onSearchClicked()
         return;
     }
 
-    if (m_searchInProgress)
-    {
-        return;
-    }
+    // A search still running is superseded, not waited for.
+    performSearch(query);
+}
 
-    m_searchInProgress = true;
-    m_searchButton->setEnabled(false);
-    m_searchButton->setText("Searching...");
+void SearchWidget::performSearch(const QString& query)
+{
+    if (m_aurRequestId != 0)
+    {
+        m_aurHelper->cancel(m_aurRequestId);
+        m_aurRequestId = 0;
+    }
+    const quint64 generation = m_search.start();
+    m_installed.clear();
+    m_grid->clear();
+
+    setSearching(true);
     m_statusLabel->setText("Searching...");
     m_statusLabel->show();
 
-    clearResults();
-    performSearch();
-}
-
-void SearchWidget::performSearch()
-{
-    QString query = m_searchInput->text().trimmed().toLower().replace(' ', '-');
-
-    // Search in official repos using ALPM
-    (void)QtConcurrent::run(
-        [this, query]()
+    // Official repos (libalpm) on a worker. The lambda owns copies of its
+    // inputs; its result reaches this widget only through m_repoWatcher.
+    const QString alpmQuery = query.toLower().replace(' ', '-');
+    m_repoWatcher->setFuture(QtConcurrent::run(
+        [generation, alpmQuery]()
         {
-            auto results = AlpmWrapper::instance().searchPackages(query);
+            auto& alpm = AlpmWrapper::instance();
+            return RepoSearch { generation, alpm.searchPackages(alpmQuery), alpm.installedPackageNames() };
+        }));
 
-            QMetaObject::invokeMethod(
-                this,
-                [this, results]()
-                {
-                    m_allResults = results;
-
-                    // Also search AUR
-                    m_aurHelper->searchPackages(m_searchInput->text().trimmed());
-                },
-                Qt::QueuedConnection);
-        });
+    // The AUR at the same time.
+    m_aurRequestId = m_aurHelper->requestSearch(query);
 }
 
-void SearchWidget::onAurSearchCompleted(const QVector<PackageInfo>& results)
+void SearchWidget::onRepoSearchFinished()
 {
-    // Combine with official repo results
-    m_allResults.append(results);
-
-    m_searchButton->setEnabled(true);
-    m_searchButton->setText("Search");
-    m_searchInProgress = false;
-
-    if (m_allResults.isEmpty())
+    RepoSearch result = m_repoWatcher->result();
+    if (!m_search.setLocal(result.generation, std::move(result.packages)))
     {
-        m_statusLabel->setText("No results found");
+        return;  // superseded by a newer search
+    }
+    m_installed = std::move(result.installed);
+    showResults();
+}
+
+void SearchWidget::onAurSearchReceived(quint64 requestId, const QVector<PackageInfo>& results)
+{
+    if (requestId != m_aurRequestId)
+    {
+        return;
+    }
+    m_aurRequestId = 0;
+    if (m_search.setRemote(m_search.generation(), results))
+    {
+        showResults();
+    }
+}
+
+void SearchWidget::onAurSearchFailed(quint64 requestId, const QString& message)
+{
+    if (requestId != m_aurRequestId)
+    {
+        return;
+    }
+    m_aurRequestId = 0;
+    spdlog::warn("{}", (QString("AUR search failed: %1").arg(message)).toStdString());
+    if (m_search.setRemoteFailed(m_search.generation(), message))
+    {
+        showResults();
+    }
+}
+
+void SearchWidget::setSearching(bool searching)
+{
+    m_searchButton->setText(searching ? "Searching..." : "Search");
+}
+
+void SearchWidget::showResults()
+{
+    // The installed badges come with the repository part; until it is there,
+    // AUR results wait so cards aren't built twice.
+    if (!m_search.localDone())
+    {
         return;
     }
 
-    m_statusLabel->hide();
+    const QVector<PackageInfo> all = m_search.results();
+    const QString filter = m_filterCombo->currentData().toString();
+    const QVector<PackageInfo> shown = ResultView::filterByRepository(all, filter);
 
-    // Apply filter
-    onFilterChanged(m_filterCombo->currentIndex());
-
-    spdlog::info("{}", (QString("Search completed: %1 results").arg(m_allResults.size())).toStdString());
-}
-
-void SearchWidget::onAurSearchError(const QString& errorMsg)
-{
-    spdlog::warn("{}", (QString("AUR search failed: %1").arg(errorMsg)).toStdString());
-
-    m_searchButton->setEnabled(true);
-    m_searchButton->setText("Search");
-    m_searchInProgress = false;
-
-    if (m_allResults.isEmpty())
+    QStringList status;
+    if (!m_search.remoteDone())
     {
-        m_statusLabel->setText("No results found");
+        status.append(tr("Searching the AUR..."));
+    }
+    else if (m_search.remoteFailed())
+    {
+        status.append(tr("AUR unavailable: %1").arg(m_search.remoteError()));
+    }
+
+    if (m_search.isComplete())
+    {
+        setSearching(false);
+        if (all.isEmpty())
+        {
+            status.prepend(tr("No results found"));
+        }
+        else if (shown.isEmpty())
+        {
+            status.prepend(tr("No results found for selected filter"));
+        }
+        spdlog::info("{}", (QString("Search completed: %1 results").arg(all.size())).toStdString());
+    }
+
+    if (status.isEmpty())
+    {
+        m_statusLabel->hide();
+    }
+    else
+    {
+        m_statusLabel->setText(status.join('\n'));
         m_statusLabel->show();
     }
+
+    m_grid->setPackages(shown, m_installed);
 }
 
 void SearchWidget::onFilterChanged(int index)
 {
-    QString filter = m_filterCombo->itemData(index).toString();
-
-    if (filter == "all")
+    Q_UNUSED(index);
+    if (m_search.localDone())
     {
-        displayResults(m_allResults);
+        showResults();
     }
-    else
-    {
-        QVector<PackageInfo> filtered;
-        for (const auto& pkg : m_allResults)
-        {
-            if (pkg.repository == filter)
-            {
-                filtered.append(pkg);
-            }
-        }
-        displayResults(filtered);
-    }
-}
-
-void SearchWidget::displayResults(const QVector<PackageInfo>& results)
-{
-    clearResults();
-    m_currentResults = results;
-
-    if (results.isEmpty())
-    {
-        m_statusLabel->setText("No results found for selected filter");
-        m_statusLabel->show();
-        return;
-    }
-
-    int row = 0;
-    int col = 0;
-    const int columns = 3;
-
-    for (const auto& pkg : results)
-    {
-        auto* card = new PackageCard(pkg, m_contentWidget);
-        connect(card, &PackageCard::clicked, this, &SearchWidget::onPackageClicked);
-
-        m_gridLayout->addWidget(card, row, col);
-
-        col++;
-        if (col >= columns)
-        {
-            col = 0;
-            row++;
-        }
-    }
-
-    m_gridLayout->setRowStretch(row + 1, 1);
-}
-
-void SearchWidget::clearResults()
-{
-    while (auto* item = m_gridLayout->takeAt(0))
-    {
-        if (auto* widget = item->widget())
-        {
-            widget->deleteLater();
-        }
-        delete item;
-    }
-}
-
-void SearchWidget::onPackageClicked(const PackageInfo& info)
-{
-    spdlog::info("{}", (QString("Package clicked: %1").arg(info.name)).toStdString());
-
-    PackageInfo fullInfo = info;
-
-    // For AUR packages, fetch complete details including maintainer, URL, dependencies
-    if (info.repository.toLower() == "aur")
-    {
-        auto* aurHelper = new AurHelper(this);
-        QEventLoop loop;
-
-        connect(aurHelper,
-                &AurHelper::packageInfoReceived,
-                [&](const PackageInfo& detailedInfo)
-                {
-                    fullInfo = detailedInfo;
-                    loop.quit();
-                });
-
-        connect(aurHelper,
-                &AurHelper::error,
-                [&](const QString& errorMsg)
-                {
-                    spdlog::warn(
-                        "{}",
-                        (QString("Failed to fetch AUR details for %1: %2").arg(info.name, errorMsg)).toStdString());
-                    loop.quit();
-                });
-
-        aurHelper->getPackageInfo(info.name);
-        loop.exec();
-
-        aurHelper->deleteLater();
-    }
-
-    auto* dialog = new PackageDetailsDialog(fullInfo, this);
-    dialog->exec();
-    dialog->deleteLater();
 }
 
 void SearchWidget::updateRepositoryList(bool multilibEnabled, bool chaoticAurEnabled)

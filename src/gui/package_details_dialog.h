@@ -1,12 +1,15 @@
 #ifndef PACKAGE_DETAILS_DIALOG_H
 #define PACKAGE_DETAILS_DIALOG_H
 
+#include "../core/package_commands.h"
 #include "../utils/types.h"
 #include <QDialog>
+#include <QFutureWatcher>
 #include <QLabel>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QTextEdit>
+#include <QVector>
 
 /**
  * @brief Dialog showing detailed package information and actions.
@@ -33,6 +36,13 @@ private:
     QString findDesktopFile() const;
     bool verifyDesktopFile(const QString& desktopFilePath, const QStringList& nameVariants) const;
     void launchApplication();
+    [[nodiscard]] bool confirmForceRemove();
+    // Repository install: transaction preview, then startInstall().
+    void previewInstall();
+    void startInstall();
+    // Removal: transaction preview, then startUninstall(mode).
+    void previewRemove(PackageCommands::RemoveMode mode);
+    void startUninstall(PackageCommands::RemoveMode mode);
 
     PackageInfo m_info;
     bool m_isInstalled = false;
@@ -51,6 +61,8 @@ private:
     QPushButton* m_uninstallButton = nullptr;
     QPushButton* m_launchButton = nullptr;
     QPushButton* m_closeButton = nullptr;
+    // Shown while an AUR build runs.
+    QPushButton* m_cancelAurButton = nullptr;
 
     QLabel* m_statusBadge = nullptr;
 
@@ -64,6 +76,11 @@ private:
     QWidget* m_logWidget = nullptr;
     bool m_logVisible = false;
 
+    // Pending-update check for the partial-upgrade guardrail.
+    QFutureWatcher<QVector<UpdateInfo>>* m_updatesWatcher = nullptr;
+    // Set when "Upgrade System First" was chosen: install once it succeeds.
+    bool m_installAfterUpgrade = false;
+
     // Progress tracking
     QString m_currentOperation;
     int m_totalPackages = 0;
@@ -71,6 +88,7 @@ private:
 
 private slots:
     void onInstall();
+    void onPendingUpdatesChecked();
     void onUninstall();
     void onOperationStarted(const QString& message);
     void onOperationOutput(const QString& output);

@@ -1,0 +1,143 @@
+#ifndef HELPER_SERVICE_H
+#define HELPER_SERVICE_H
+
+#include "helper_config.h"
+#include "output_buffer.h"
+
+#include <QDBusConnection>
+#include <QDBusContext>
+#include <QDBusMessage>
+#include <QDBusUnixFileDescriptor>
+#include <QList>
+#include <QObject>
+#include <QPointer>
+#include <QProcess>
+#include <QStringList>
+#include <QTimer>
+
+#include <functional>
+#include <memory>
+
+class PolkitAuthority;
+
+// The org.arkalinuxgui.Explorer1 interface of explorer-helper.
+//
+// Every method asks polkit first (asynchronously), then replies. Methods that
+// start an operation reply with its id at once; pacman's output and the
+// result follow as OperationOutput/OperationFinished signals sent only to the
+// caller that started it. One operation at a time; others get Error.Busy.
+//
+// Errors: org.arkalinuxgui.Explorer1.Error.{NotAuthorized, InvalidArgument,
+// Busy, Failed} (see core/helper_dbus.h).
+class HelperService : public QObject, protected QDBusContext
+{
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.arkalinuxgui.Explorer1")
+    // Written out so that argument names are part of the contract and the
+    // signals (sent as targeted messages, not Qt signals) are listed.
+    Q_CLASSINFO("D-Bus Introspection",
+                "  <interface name=\"org.arkalinuxgui.Explorer1\">\n"
+                "    <method name=\"Install\">\n"
+                "      <arg name=\"names\" type=\"as\" direction=\"in\"/>\n"
+                "      <arg name=\"asDeps\" type=\"b\" direction=\"in\"/>\n"
+                "      <arg name=\"operationId\" type=\"s\" direction=\"out\"/>\n"
+                "    </method>\n"
+                "    <method name=\"Remove\">\n"
+                "      <arg name=\"names\" type=\"as\" direction=\"in\"/>\n"
+                "      <arg name=\"force\" type=\"b\" direction=\"in\"/>\n"
+                "      <arg name=\"operationId\" type=\"s\" direction=\"out\"/>\n"
+                "    </method>\n"
+                "    <method name=\"Upgrade\">\n"
+                "      <arg name=\"operationId\" type=\"s\" direction=\"out\"/>\n"
+                "    </method>\n"
+                "    <method name=\"InstallBuilt\">\n"
+                "      <arg name=\"packageFiles\" type=\"ah\" direction=\"in\"/>\n"
+                "      <arg name=\"asDeps\" type=\"b\" direction=\"in\"/>\n"
+                "      <arg name=\"operationId\" type=\"s\" direction=\"out\"/>\n"
+                "    </method>\n"
+                "    <method name=\"SetRepositoryEnabled\">\n"
+                "      <arg name=\"repository\" type=\"s\" direction=\"in\"/>\n"
+                "      <arg name=\"enabled\" type=\"b\" direction=\"in\"/>\n"
+                "      <arg name=\"operationId\" type=\"s\" direction=\"out\"/>\n"
+                "    </method>\n"
+                "    <method name=\"Cancel\">\n"
+                "      <arg name=\"operationId\" type=\"s\" direction=\"in\"/>\n"
+                "    </method>\n"
+                "    <method name=\"RemoveStaleLock\">\n"
+                "      <arg name=\"removed\" type=\"b\" direction=\"out\"/>\n"
+                "    </method>\n"
+                "    <signal name=\"OperationOutput\">\n"
+                "      <arg name=\"operationId\" type=\"s\"/>\n"
+                "      <arg name=\"line\" type=\"s\"/>\n"
+                "    </signal>\n"
+                "    <signal name=\"OperationFinished\">\n"
+                "      <arg name=\"operationId\" type=\"s\"/>\n"
+                "      <arg name=\"success\" type=\"b\"/>\n"
+                "      <arg name=\"message\" type=\"s\"/>\n"
+                "    </signal>\n"
+                "  </interface>\n")
+
+public:
+    HelperService(const HelperConfig& config, const QDBusConnection& bus, QObject* parent = nullptr);
+    ~HelperService() override;
+
+    HelperService(const HelperService&) = delete;
+    HelperService& operator=(const HelperService&) = delete;
+
+public slots:
+    // pacman -S --noconfirm [--asdeps] -- names
+    Q_SCRIPTABLE QString Install(const QStringList& names, bool asDeps);
+    // pacman -Rs --noconfirm -- names; force: -Rdd instead of -Rs
+    Q_SCRIPTABLE QString Remove(const QStringList& names, bool force);
+    // pacman -Syu --noconfirm
+    Q_SCRIPTABLE QString Upgrade();
+    // Copies each file into a private staging directory, checks it with
+    // alpm_pkg_load, then pacman -U --noconfirm [--asdeps] -- staged files.
+    Q_SCRIPTABLE QString InstallBuilt(const QList<QDBusUnixFileDescriptor>& packageFiles, bool asDeps);
+    // multilib or chaotic-aur; enabling chaotic-aur installs its keyring and
+    // mirrorlist first. pacman.conf is replaced atomically, with a .bak.
+    Q_SCRIPTABLE QString SetRepositoryEnabled(const QString& repository, bool enabled);
+    // SIGINT to the operation's pacman (only the caller that started it).
+    Q_SCRIPTABLE void Cancel(const QString& operationId);
+    // Removes <DBPath>/db.lck if no pacman process is running.
+    Q_SCRIPTABLE bool RemoveStaleLock();
+
+private:
+    struct Operation;
+    using AuthorizedHandler = std::function<void(const QDBusMessage& request)>;
+
+    // Defers the reply to the current call and runs `handler` once polkit
+    // has authorized `actionId`; otherwise replies NotAuthorized.
+    void authorizeThen(const char* actionId, AuthorizedHandler handler);
+    // For handlers running after polkit: replies Busy if an operation started
+    // in the meantime.
+    [[nodiscard]] bool rejectIfBusy(const QDBusMessage& request);
+    void replyError(const QDBusMessage& request, const char* errorName, const QString& text);
+
+    // Creates the current operation for the caller and replies with its id.
+    Operation& beginOperation(const QDBusMessage& request);
+    void startPacman(const QStringList& arguments, std::function<bool()> onSuccess = { });
+    void onPacmanOutput();
+    void onPacmanFinished(int exitCode, QProcess::ExitStatus exitStatus);
+    void onPacmanError(QProcess::ProcessError error);
+    void onStagingDone(bool asDeps);
+    // Reports what it did as output lines.
+    [[nodiscard]] bool rewritePacmanConf(const QString& repository, bool enabled);
+
+    // Sends an OperationOutput line to the owner and keeps it for the tail.
+    void sendOutput(const QString& line);
+    // Sends a line the output buffer already holds.
+    void sendOutputSignal(const QString& line);
+    void finishOperation(bool success, const QString& message = QString());
+    void updateIdleTimer();
+    [[nodiscard]] QString dbPath() const;
+
+    HelperConfig m_config;
+    QDBusConnection m_bus;
+    PolkitAuthority* m_polkit;
+    QTimer* m_idleTimer;
+    int m_pendingAuthorizations = 0;
+    std::unique_ptr<Operation> m_operation;
+};
+
+#endif  // HELPER_SERVICE_H

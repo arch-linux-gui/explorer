@@ -2,20 +2,29 @@
 #define INSTALLED_WIDGET_H
 
 #include "../utils/types.h"
-#include <QGridLayout>
+#include <QFutureWatcher>
 #include <QLabel>
 #include <QLineEdit>
 #include <QScrollArea>
+#include <QSet>
 #include <QTimer>
 #include <QVector>
 #include <QWidget>
 
+class PackageDetailsLauncher;
+class PackageGrid;
+
 /**
  * @brief Widget displaying installed packages.
- * 
+ *
+ * The local DB is read on the thread pool through m_loadWatcher; the result is
+ * applied on the GUI thread from its finished signal. Each load carries a
+ * generation, so a refresh that overtakes an older one wins.
+ *
  * Memory Management:
- * - All Qt widget members use Qt parent-child ownership (raw pointers are non-owning)
- * - Package cards are dynamically created/destroyed in displayPackages/clearResults
+ * - All Qt members (widgets, m_loadWatcher, m_filterTimer, m_detailsLauncher)
+ *   are Qt children held by non-owning pointers.
+ * - The worker lambda copies its inputs and touches nothing of this widget.
  */
 class InstalledWidget : public QWidget
 {
@@ -28,27 +37,33 @@ public:
     void refreshPackages();
 
 private:
+    struct InstalledLoad
+    {
+        quint64 generation = 0;
+        QVector<PackageInfo> packages;
+        QSet<QString> names;
+    };
+
     void setupUi();
     void loadInstalledPackages();
-    void displayPackages(const QVector<PackageInfo>& packages);
+    void onLoadFinished();
     void filterPackages(const QString& query);
-    void clearResults();
 
-    // Qt parent-child managed widgets (non-owning pointers)
+    // Qt parent-child managed objects (non-owning pointers)
     QLineEdit* m_filterInput = nullptr;
     QScrollArea* m_scrollArea = nullptr;
-    QWidget* m_contentWidget = nullptr;
-    QGridLayout* m_gridLayout = nullptr;
+    PackageGrid* m_grid = nullptr;
     QLabel* m_statusLabel = nullptr;
     QLabel* m_countLabel = nullptr;
+    QTimer* m_filterTimer = nullptr;
+    QFutureWatcher<InstalledLoad>* m_loadWatcher = nullptr;
+    PackageDetailsLauncher* m_detailsLauncher = nullptr;
 
     QVector<PackageInfo> m_allPackages;
-    QVector<PackageInfo> m_filteredPackages;
-
-    QTimer* m_filterTimer;
+    QSet<QString> m_installedNames;
+    quint64 m_loadGeneration = 0;
 
 private slots:
-    void onPackageClicked(const PackageInfo& info);
     void onFilterTextChanged(const QString& text);
 };
 

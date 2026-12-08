@@ -1,8 +1,13 @@
 #include "package_details_dialog.h"
 #include "../core/alpm_wrapper.h"
 #include "../core/package_manager.h"
+#include "../core/partial_upgrade.h"
 #include "../core/progress_parser.h"
+#include "../core/safe_link.h"
 #include "../utils/logging.h"
+#include "partial_upgrade_prompt.h"
+#include "plain_text_log.h"
+#include "transaction_preview_dialog.h"
 #include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
@@ -23,6 +28,7 @@
 #include <QTextEdit>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <QtConcurrent>
 
 PackageDetailsDialog::PackageDetailsDialog(const PackageInfo& info, QWidget* parent)
     : QDialog(parent)
@@ -46,6 +52,7 @@ PackageDetailsDialog::PackageDetailsDialog(const PackageInfo& info, QWidget* par
     , m_logViewer(new QTextEdit(this))
     , m_toggleLogButton(new QPushButton("Show Logs", this))
     , m_logWidget(new QWidget(this))
+    , m_updatesWatcher(new QFutureWatcher<QVector<UpdateInfo>>(this))
 {
 
     setupUi();
@@ -65,6 +72,10 @@ PackageDetailsDialog::PackageDetailsDialog(const PackageInfo& info, QWidget* par
             &PackageDetailsDialog::onOperationCompleted);
     connect(
         &PackageManager::instance(), &PackageManager::operationError, this, &PackageDetailsDialog::onOperationError);
+    connect(m_updatesWatcher,
+            &QFutureWatcher<QVector<UpdateInfo>>::finished,
+            this,
+            &PackageDetailsDialog::onPendingUpdatesChecked);
 }
 
 void PackageDetailsDialog::setupUi()
@@ -94,12 +105,14 @@ void PackageDetailsDialog::setupUi()
 
     // Header with name and repository badge
     auto* headerLayout = new QHBoxLayout();
+    m_nameLabel->setTextFormat(Qt::PlainText);
     m_nameLabel->setText(m_info.name);
     m_nameLabel->setObjectName("details-title");
     headerLayout->addWidget(m_nameLabel);
     headerLayout->addStretch();
 
     // Repository badge (member so we can update it later)
+    m_repositoryLabel->setTextFormat(Qt::PlainText);
     m_repositoryLabel->setText(m_info.repository);
     m_repositoryLabel->setProperty("class", "repo-badge");
     headerLayout->addWidget(m_repositoryLabel);
@@ -113,7 +126,9 @@ void PackageDetailsDialog::setupUi()
     mainLayout->addLayout(headerLayout);
 
     // Description right under the name
-    auto* descLabel = new QLabel(m_info.description, this);
+    auto* descLabel = new QLabel(this);
+    descLabel->setTextFormat(Qt::PlainText);
+    descLabel->setText(m_info.description);
     descLabel->setObjectName("details-desc");
     descLabel->setWordWrap(true);
     mainLayout->addWidget(descLabel);
@@ -139,6 +154,7 @@ void PackageDetailsDialog::setupUi()
     // Version (top-left)
     auto* versionTitle = new QLabel("Version", this);
     versionTitle->setProperty("class", "detail-label");
+    m_versionLabel->setTextFormat(Qt::PlainText);
     m_versionLabel->setText(m_info.version);
     m_versionLabel->setProperty("class", "detail-value");
     infoGrid->addWidget(versionTitle, 0, 0, Qt::AlignTop);
@@ -149,6 +165,7 @@ void PackageDetailsDialog::setupUi()
     {
         auto* maintainerTitle = new QLabel("Maintainer", this);
         maintainerTitle->setProperty("class", "detail-label");
+        m_maintainerLabel->setTextFormat(Qt::PlainText);
         m_maintainerLabel->setText(m_info.maintainer);
         m_maintainerLabel->setProperty("class", "detail-value");
         infoGrid->addWidget(maintainerTitle, 0, 2, Qt::AlignTop);
@@ -160,9 +177,23 @@ void PackageDetailsDialog::setupUi()
     {
         auto* urlTitle = new QLabel("Upstream URL", this);
         urlTitle->setProperty("class", "detail-label");
-        m_urlLabel->setText(QString("<a href='%1' style='color: #3b82f6;'>%1</a>").arg(m_info.upstreamUrl));
-        m_urlLabel->setOpenExternalLinks(true);
-        m_urlLabel->setTextInteractionFlags(Qt::TextBrowserInteraction);
+        // The URL comes from the AUR or a sync DB: only http(s) becomes a
+        // link, escaped; anything else is shown as inert plain text.
+        const QString anchor = SafeLink::anchorHtml(m_info.upstreamUrl, "color: #3b82f6;");
+        if (anchor.isEmpty())
+        {
+            m_urlLabel->setTextFormat(Qt::PlainText);
+            m_urlLabel->setText(m_info.upstreamUrl);
+            m_urlLabel->setOpenExternalLinks(false);
+            m_urlLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        }
+        else
+        {
+            m_urlLabel->setTextFormat(Qt::RichText);
+            m_urlLabel->setText(anchor);
+            m_urlLabel->setOpenExternalLinks(true);
+            m_urlLabel->setTextInteractionFlags(Qt::TextBrowserInteraction);
+        }
         m_urlLabel->setWordWrap(true);
         m_urlLabel->setProperty("class", "detail-value");
         infoGrid->addWidget(urlTitle, 1, 0, Qt::AlignTop);
@@ -254,6 +285,7 @@ void PackageDetailsDialog::setupUi()
 
         command = QString("yay -S %1").arg(m_info.name);
         auto* commandText = new QLabel(this);
+        commandText->setTextFormat(Qt::PlainText);
         commandText->setText(command);
         commandText->setObjectName("command-display");
         commandText->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -294,7 +326,9 @@ void PackageDetailsDialog::setupUi()
         commandLayout->addLayout(buttonLayout);
 
         command = QString("sudo pacman -S %1").arg(m_info.name);
-        auto* commandText = new QLabel(command, this);
+        auto* commandText = new QLabel(this);
+        commandText->setTextFormat(Qt::PlainText);
+        commandText->setText(command);
         commandText->setObjectName("command-display");
         commandText->setTextInteractionFlags(Qt::TextSelectableByMouse);
         commandLayout->addWidget(commandText);
@@ -337,6 +371,20 @@ void PackageDetailsDialog::setupUi()
     m_launchButton->setMinimumHeight(35);
     connect(m_launchButton, &QPushButton::clicked, this, &PackageDetailsDialog::launchApplication);
     buttonLayout->addWidget(m_launchButton);
+
+    m_cancelAurButton = new QPushButton(tr("Cancel Build"), this);
+    m_cancelAurButton->setMinimumWidth(100);
+    m_cancelAurButton->setMinimumHeight(35);
+    m_cancelAurButton->hide();
+    connect(m_cancelAurButton,
+            &QPushButton::clicked,
+            this,
+            [this]()
+            {
+                m_cancelAurButton->setEnabled(false);
+                PackageManager::instance().cancelRunningOperation();
+            });
+    buttonLayout->addWidget(m_cancelAurButton);
 
     m_closeButton->setMinimumWidth(100);
     m_closeButton->setMinimumHeight(35);
@@ -411,46 +459,172 @@ void PackageDetailsDialog::updateButtonStates()
 
 void PackageDetailsDialog::onInstall()
 {
+    if (PartialUpgrade::isRepoPackage(m_info.repository))
+    {
+        // Confirmed in the transaction preview, after the partial-upgrade
+        // guardrail: look for pending repo updates (local sync DBs only, no
+        // network) off the GUI thread, then decide.
+        m_installButton->setEnabled(false);
+        m_uninstallButton->setEnabled(false);
+        m_launchButton->setEnabled(false);
+        m_updatesWatcher->setFuture(QtConcurrent::run([]() { return AlpmWrapper::instance().getAvailableUpdates(); }));
+        return;
+    }
+
     auto reply = QMessageBox::question(this,
                                        "Install Package",
                                        QString("Are you sure you want to install %1?").arg(m_info.name),
                                        QMessageBox::Yes | QMessageBox::No);
 
-    if (reply == QMessageBox::Yes)
+    if (reply != QMessageBox::Yes)
     {
-        spdlog::info("{}", (QString("Installing package: %1").arg(m_info.name)).toStdString());
-
-        // Disable buttons during operation
-        m_installButton->setEnabled(false);
-        m_uninstallButton->setEnabled(false);
-        m_launchButton->setEnabled(false);
-        m_closeButton->setEnabled(false);
-
-        PackageManager::instance().installPackage(m_info.name, m_info.repository);
+        return;
     }
+
+    // Disable buttons while checking and during the operation
+    m_installButton->setEnabled(false);
+    m_uninstallButton->setEnabled(false);
+    m_launchButton->setEnabled(false);
+
+    startInstall();
+}
+
+void PackageDetailsDialog::onPendingUpdatesChecked()
+{
+    if (!isVisible())
+    {
+        return;
+    }
+
+    const QStringList pending
+        = PartialUpgrade::otherPendingRepoUpdates(m_info.name, m_info.repository, m_updatesWatcher->result());
+    if (pending.isEmpty())
+    {
+        previewInstall();
+        return;
+    }
+
+    switch (askAboutPartialUpgrade(this, m_info.name, pending, tr("Install Anyway")))
+    {
+    case PartialUpgradeChoice::UpgradeSystemFirst:
+        spdlog::info("{}", QString("Upgrading the system before installing %1").arg(m_info.name).toStdString());
+        m_closeButton->setEnabled(false);
+        m_installAfterUpgrade = true;
+        PackageManager::instance().updateAllPackages(PackageManager::UpgradeScope::RepositoriesOnly);
+        break;
+    case PartialUpgradeChoice::Continue:
+        spdlog::warn("{}", QString("Installing %1 despite pending updates").arg(m_info.name).toStdString());
+        previewInstall();
+        break;
+    case PartialUpgradeChoice::Cancel:
+        updateButtonStates();
+        break;
+    }
+}
+
+void PackageDetailsDialog::previewInstall()
+{
+    auto* preview = new TransactionPreviewDialog(TransactionPreviewDialog::Operation::Install, { m_info.name }, this);
+    preview->setAttribute(Qt::WA_DeleteOnClose);
+    connect(preview, &QDialog::accepted, this, &PackageDetailsDialog::startInstall);
+    connect(preview,
+            &QDialog::rejected,
+            this,
+            [this]()
+            {
+                updateButtonStates();
+                // Disabled while "Upgrade System First" ran.
+                m_closeButton->setEnabled(true);
+            });
+    preview->open();
+}
+
+void PackageDetailsDialog::startInstall()
+{
+    spdlog::info("{}", (QString("Installing package: %1").arg(m_info.name)).toStdString());
+
+    m_installButton->setEnabled(false);
+    m_uninstallButton->setEnabled(false);
+    m_launchButton->setEnabled(false);
+    m_closeButton->setEnabled(false);
+
+    PackageManager::instance().installPackage(m_info.name, m_info.repository);
 }
 
 void PackageDetailsDialog::onUninstall()
 {
-    auto reply = QMessageBox::question(this,
-                                       "Uninstall Package",
-                                       QString("Are you sure you want to uninstall %1?\n\n"
-                                               "This will remove the package and skip dependency checks.")
-                                           .arg(m_info.name),
-                                       QMessageBox::Yes | QMessageBox::No);
+    QMessageBox confirm(this);
+    confirm.setIcon(QMessageBox::Question);
+    confirm.setWindowTitle(tr("Uninstall Package"));
+    confirm.setTextFormat(Qt::PlainText);
+    confirm.setText(tr("Are you sure you want to uninstall %1?").arg(m_info.name));
+    confirm.setInformativeText(tr("This also removes dependencies that no other package needs. If other installed "
+                                  "packages depend on %1, nothing is removed.")
+                                   .arg(m_info.name));
+    auto* uninstallButton = confirm.addButton(tr("Uninstall"), QMessageBox::AcceptRole);
+    // Secondary, clearly labelled, and confirmed again below.
+    auto* forceButton = confirm.addButton(tr("Force remove (skip dependency checks)..."), QMessageBox::DestructiveRole);
+    confirm.addButton(QMessageBox::Cancel);
+    confirm.setDefaultButton(uninstallButton);
+    confirm.exec();
 
-    if (reply == QMessageBox::Yes)
+    auto mode = PackageCommands::RemoveMode::Normal;
+    if (confirm.clickedButton() == forceButton)
     {
-        spdlog::info("{}", (QString("Uninstalling package: %1").arg(m_info.name)).toStdString());
-
-        // Disable buttons during operation
-        m_installButton->setEnabled(false);
-        m_uninstallButton->setEnabled(false);
-        m_launchButton->setEnabled(false);
-        m_closeButton->setEnabled(false);
-
-        PackageManager::instance().uninstallPackage(m_info.name, m_info.repository);
+        if (!confirmForceRemove())
+        {
+            return;
+        }
+        mode = PackageCommands::RemoveMode::Force;
     }
+    else if (confirm.clickedButton() != uninstallButton)
+    {
+        return;
+    }
+
+    previewRemove(mode);
+}
+
+void PackageDetailsDialog::previewRemove(PackageCommands::RemoveMode mode)
+{
+    const auto operation = mode == PackageCommands::RemoveMode::Force ? TransactionPreviewDialog::Operation::ForceRemove
+                                                                      : TransactionPreviewDialog::Operation::Remove;
+    auto* preview = new TransactionPreviewDialog(operation, { m_info.name }, this);
+    preview->setAttribute(Qt::WA_DeleteOnClose);
+    connect(preview, &QDialog::accepted, this, [this, mode]() { startUninstall(mode); });
+    preview->open();
+}
+
+void PackageDetailsDialog::startUninstall(PackageCommands::RemoveMode mode)
+{
+    spdlog::info("{}", (QString("Uninstalling package: %1").arg(m_info.name)).toStdString());
+
+    // Disable buttons during operation
+    m_installButton->setEnabled(false);
+    m_uninstallButton->setEnabled(false);
+    m_launchButton->setEnabled(false);
+    m_closeButton->setEnabled(false);
+
+    PackageManager::instance().uninstallPackage(m_info.name, m_info.repository, mode);
+}
+
+bool PackageDetailsDialog::confirmForceRemove()
+{
+    QMessageBox warning(this);
+    warning.setIcon(QMessageBox::Warning);
+    warning.setWindowTitle(tr("Force Remove Package"));
+    warning.setTextFormat(Qt::PlainText);
+    warning.setText(tr("Force remove %1 without checking dependencies?").arg(m_info.name));
+    warning.setInformativeText(
+        tr("This runs \"pacman -Rdd\". Packages that depend on %1 stay installed but may stop working, "
+           "and the system may fail to boot if %1 is essential.\n\nOnly continue if you know why the normal "
+           "uninstall refused.")
+            .arg(m_info.name));
+    auto* forceButton = warning.addButton(tr("Force Remove"), QMessageBox::DestructiveRole);
+    warning.addButton(QMessageBox::Cancel);
+    warning.setDefaultButton(QMessageBox::Cancel);
+    warning.exec();
+    return warning.clickedButton() == forceButton;
 }
 
 void PackageDetailsDialog::showProgress(const QString& message)
@@ -521,6 +695,8 @@ void PackageDetailsDialog::parseProgressOutput(const QString& output)
 void PackageDetailsDialog::onOperationStarted(const QString& message)
 {
     showProgress(message);
+    m_cancelAurButton->setEnabled(true);
+    m_cancelAurButton->setVisible(PackageManager::instance().isAurOperationRunning());
 }
 
 void PackageDetailsDialog::onOperationOutput(const QString& output)
@@ -531,20 +707,16 @@ void PackageDetailsDialog::onOperationOutput(const QString& output)
     }
 
     // Add to log viewer
-    m_logViewer->append(output.trimmed());
+    appendPlainText(m_logViewer, output.trimmed());
 
     // Auto-scroll to bottom
     QTextCursor cursor = m_logViewer->textCursor();
     cursor.movePosition(QTextCursor::End);
     m_logViewer->setTextCursor(cursor);
 
-    // Parse output for progress information
+    // Parse output for progress information. The widgets repaint on their own
+    // when control returns to the event loop.
     parseProgressOutput(output);
-
-    // Force UI update
-    m_progressLabel->repaint();
-    m_progressBar->repaint();
-    QCoreApplication::processEvents();
 }
 
 void PackageDetailsDialog::onOperationCompleted(bool success, const QString& message)
@@ -558,6 +730,20 @@ void PackageDetailsDialog::onOperationCompleted(bool success, const QString& mes
     updateButtonStates();
 
     hideProgress();
+    m_cancelAurButton->hide();
+
+    if (m_installAfterUpgrade)
+    {
+        m_installAfterUpgrade = false;
+        if (success)
+        {
+            // Started from the event loop rather than from inside the
+            // finished() signal of the process that just ended.
+            spdlog::info("{}", QString("System upgraded; installing %1").arg(m_info.name).toStdString());
+            QMetaObject::invokeMethod(this, &PackageDetailsDialog::previewInstall, Qt::QueuedConnection);
+            return;
+        }
+    }
 
     // Re-enable close button
     m_closeButton->setEnabled(true);
@@ -574,6 +760,8 @@ void PackageDetailsDialog::onOperationCompleted(bool success, const QString& mes
 
 void PackageDetailsDialog::onOperationError(const QString& error)
 {
+    m_installAfterUpgrade = false;
+
     // Refresh ALPM state (best-effort)
     AlpmWrapper::instance().release();
     AlpmWrapper::instance().initialize();
@@ -583,6 +771,7 @@ void PackageDetailsDialog::onOperationError(const QString& error)
     updateButtonStates();
 
     hideProgress();
+    m_cancelAurButton->hide();
 
     // Re-enable close button
     m_closeButton->setEnabled(true);

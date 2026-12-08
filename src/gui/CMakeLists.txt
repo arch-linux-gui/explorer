@@ -16,6 +16,17 @@ add_library(gui STATIC
     package_card.h
     package_details_dialog.cpp
     package_details_dialog.h
+    package_details_launcher.cpp
+    package_details_launcher.h
+    package_grid.cpp
+    package_grid.h
+    partial_upgrade_prompt.cpp
+    partial_upgrade_prompt.h
+    pkgbuild_review_dialog.cpp
+    pkgbuild_review_dialog.h
+    plain_text_log.h
+    transaction_preview_dialog.cpp
+    transaction_preview_dialog.h
     ${CMAKE_SOURCE_DIR}/resources.qrc
 )
 

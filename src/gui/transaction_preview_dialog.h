@@ -1,0 +1,56 @@
+#ifndef TRANSACTION_PREVIEW_DIALOG_H
+#define TRANSACTION_PREVIEW_DIALOG_H
+
+#include "../core/transaction_preview.h"
+#include <QDialog>
+#include <QFutureWatcher>
+#include <QStringList>
+
+class QLabel;
+class QPlainTextEdit;
+class QPushButton;
+class QTableWidget;
+
+/**
+ * @brief Shows what libalpm will do for a repository install or a removal
+ * (AlpmWrapper::previewInstall/previewRemove, computed on a worker thread)
+ * and asks to continue.
+ *
+ * Use open(): accepted() means "Continue", rejected() means cancelled. If
+ * pacman would refuse the operation, only Close is offered; if the preview
+ * could not be computed, the user may still continue.
+ *
+ * Memory Management:
+ * - Widgets and the watcher use Qt parent-child ownership (raw pointers are
+ *   non-owning). The worker only touches AlpmWrapper, never the dialog, so
+ *   closing the dialog while it runs is safe.
+ */
+class TransactionPreviewDialog : public QDialog
+{
+    Q_OBJECT
+
+public:
+    enum class Operation
+    {
+        Install,
+        Remove,
+        ForceRemove,
+    };
+
+    TransactionPreviewDialog(Operation operation, const QStringList& targets, QWidget* parent = nullptr);
+    ~TransactionPreviewDialog() override = default;
+
+private:
+    void onPreviewReady();
+    void fillTable(const TransactionPreview& preview);
+
+    Operation m_operation;
+    QLabel* m_summaryLabel = nullptr;
+    QTableWidget* m_table = nullptr;
+    QPlainTextEdit* m_messages = nullptr;
+    QPushButton* m_continueButton = nullptr;
+    QPushButton* m_cancelButton = nullptr;
+    QFutureWatcher<TransactionPreview>* m_watcher = nullptr;
+};
+
+#endif  // TRANSACTION_PREVIEW_DIALOG_H

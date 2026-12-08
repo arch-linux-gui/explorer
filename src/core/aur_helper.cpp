@@ -1,17 +1,22 @@
 #include "aur_helper.h"
 #include "../utils/logging.h"
+#include "alpm_wrapper.h"
+#include "aur_rpc.h"
 #include <QDateTime>
-#include <QEventLoop>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkRequest>
-#include <QProcess>
-#include <QUrlQuery>
 
 AurHelper::AurHelper(QObject* parent)
     : QObject(parent)
-    , m_networkManager(std::make_unique<QNetworkAccessManager>(this))
+    , m_networkManager(new QNetworkAccessManager(this))
+{
+}
+
+AurHelper::AurHelper(QNetworkAccessManager* networkManager, QObject* parent)
+    : QObject(parent)
+    , m_networkManager(networkManager)
 {
 }
 
@@ -19,18 +24,9 @@ AurHelper::~AurHelper() = default;
 
 void AurHelper::searchPackages(const QString& query)
 {
-    spdlog::debug("{}", (QString("Searching AUR for: %1").arg(query)).toStdString());
+    spdlog::debug("Searching AUR for: {}", query.toStdString());
 
-    QUrl url("https://aur.archlinux.org/rpc/");
-    QUrlQuery urlQuery;
-    urlQuery.addQueryItem("v", "5");
-    urlQuery.addQueryItem("type", "search");
-    urlQuery.addQueryItem("arg", query);
-    url.setQuery(urlQuery);
-
-    QNetworkRequest request(url);
-    auto* reply = m_networkManager->get(request);
-
+    auto* reply = m_networkManager->get(AurRpc::makeRequest(AurRpc::searchUrl(query)));
     connect(reply, &QNetworkReply::finished, this, &AurHelper::onSearchFinished);
 }
 
@@ -46,48 +42,29 @@ void AurHelper::onSearchFinished()
 
     if (reply->error() != QNetworkReply::NoError)
     {
-        spdlog::error("{}", (QString("AUR search error: %1").arg(reply->errorString())).toStdString());
+        spdlog::error("AUR search error: {}", reply->errorString().toStdString());
         emit error(reply->errorString());
         return;
     }
 
-    QByteArray data = reply->readAll();
-    QJsonDocument doc = QJsonDocument::fromJson(data);
-
-    if (!doc.isObject())
+    const AurRpc::Reply parsed = AurRpc::parseReply(reply->readAll());
+    if (!parsed.ok)
     {
-        spdlog::error("Invalid AUR response format");
-        emit error("Invalid response from AUR");
+        spdlog::error("AUR search failed: {}", parsed.error.toStdString());
+        emit error(parsed.error);
         return;
     }
 
-    QJsonObject root = doc.object();
-    QJsonArray results = root["results"].toArray();
-
-    QVector<PackageInfo> packages;
-    for (const auto& result : results)
-    {
-        packages.push_back(parseAurPackage(result.toObject()));
-    }
-
-    spdlog::info("{}", (QString("Found %1 AUR packages").arg(packages.size())).toStdString());
-    emit searchCompleted(packages);
+    spdlog::info("Found {} AUR packages", parsed.packages.size());
+    emit searchCompleted(parsed.packages);
 }
 
 void AurHelper::getPackageInfo(const QString& packageName)
 {
-    spdlog::debug("{}", (QString("Getting AUR package info for: %1").arg(packageName)).toStdString());
+    spdlog::debug("Getting AUR package info for: {}", packageName.toStdString());
 
-    QUrl url("https://aur.archlinux.org/rpc/");
-    QUrlQuery urlQuery;
-    urlQuery.addQueryItem("v", "5");
-    urlQuery.addQueryItem("type", "info");
-    urlQuery.addQueryItem("arg", packageName);
-    url.setQuery(urlQuery);
-
-    QNetworkRequest request(url);
-    auto* reply = m_networkManager->get(request);
-
+    const QList<QUrl> urls = AurRpc::infoUrls({ packageName });
+    auto* reply = m_networkManager->get(AurRpc::makeRequest(urls.value(0)));
     connect(reply, &QNetworkReply::finished, this, &AurHelper::onPackageInfoFinished);
 }
 
@@ -108,148 +85,172 @@ void AurHelper::onPackageInfoFinished()
         return;
     }
 
-    QByteArray data = reply->readAll();
-    QJsonDocument doc = QJsonDocument::fromJson(data);
-
-    if (!doc.isObject())
+    const AurRpc::Reply parsed = AurRpc::parseReply(reply->readAll());
+    if (!parsed.ok)
     {
-        emit error("Invalid response from AUR");
+        emit error(parsed.error);
         return;
     }
 
-    QJsonObject root = doc.object();
-    QJsonArray results = root["results"].toArray();
-
-    if (results.isEmpty())
+    if (parsed.packages.isEmpty())
     {
-        emit error("Package not found in AUR");
+        emit error(tr("Package not found in AUR"));
         return;
     }
 
-    PackageInfo info = parseAurPackage(results[0].toObject());
-    emit packageInfoReceived(info);
+    emit packageInfoReceived(parsed.packages.first());
 }
 
 PackageInfo AurHelper::parseAurPackage(const QJsonObject& obj)
 {
-    PackageInfo info;
-    info.name = obj["Name"].toString();
-    info.version = obj["Version"].toString();
-    info.description = obj["Description"].toString();
-    info.repository = "AUR";
-    info.maintainer = obj["Maintainer"].toString();
-    info.upstreamUrl = obj["URL"].toString();
-
-    qint64 lastModified = obj["LastModified"].toInteger();
-    info.lastUpdated = QDateTime::fromSecsSinceEpoch(lastModified);
-
-    // Parse dependencies
-    QJsonArray depends = obj["Depends"].toArray();
-    for (const auto& dep : depends)
-    {
-        info.dependList.append(dep.toString());
-    }
-
-    // Also add make dependencies if available
-    QJsonArray makeDepends = obj["MakeDepends"].toArray();
-    for (const auto& dep : makeDepends)
-    {
-        QString depStr = dep.toString() + " (make)";
-        info.dependList.append(depStr);
-    }
-
-    return info;
+    return AurRpc::parsePackage(obj);
 }
 
-QVector<UpdateInfo> AurHelper::checkAurUpdates(std::stop_token stopToken)
+quint64 AurHelper::requestInfo(const QStringList& names)
 {
-    QVector<UpdateInfo> updates;
+    return startBatch(AurRpc::infoUrls(names), { }, BatchKind::Info);
+}
 
-    // Get list of foreign (AUR) packages
-    QProcess process;
-    process.start("pacman", QStringList() << "-Qm");
-    process.waitForFinished();
+quint64 AurHelper::requestSearch(const QString& query)
+{
+    spdlog::debug("Searching AUR for: {}", query.toStdString());
+    return startBatch({ AurRpc::searchUrl(query) }, { }, BatchKind::Search);
+}
 
-    if (process.exitCode() != 0)
+quint64 AurHelper::checkUpdates()
+{
+    return checkUpdates(AlpmWrapper::instance().getForeignPackages());
+}
+
+quint64 AurHelper::checkUpdates(const QVector<PackageInfo>& foreignPackages)
+{
+    QStringList names;
+    names.reserve(foreignPackages.size());
+    for (const auto& pkg : foreignPackages)
     {
-        spdlog::warn("Failed to get list of foreign packages");
-        return updates;
+        names.append(pkg.name);
+    }
+    return startBatch(AurRpc::infoUrls(names), foreignPackages, BatchKind::Updates);
+}
+
+void AurHelper::cancel(quint64 requestId)
+{
+    auto it = m_batches.find(requestId);
+    if (it == m_batches.end())
+    {
+        return;
     }
 
-    QString output = process.readAllStandardOutput();
-    QStringList lines = output.split('\n', Qt::SkipEmptyParts);
-
-    for (const auto& line : lines)
+    const QList<QNetworkReply*> replies = it->replies;
+    m_batches.erase(it);
+    for (auto* reply : replies)
     {
-        if (stopToken.stop_requested())
-        {
-            spdlog::info("AUR update check cancelled");
-            break;
-        }
+        reply->abort();
+    }
+}
 
-        QStringList parts = line.split(' ', Qt::SkipEmptyParts);
-        if (parts.size() < 2)
-        {
-            continue;
-        }
+quint64 AurHelper::startBatch(const QList<QUrl>& urls, const QVector<PackageInfo>& installed, BatchKind kind)
+{
+    const quint64 id = m_nextRequestId++;
+    Batch& batch = m_batches[id];
+    batch.installed = installed;
+    batch.kind = kind;
 
-        QString name = parts[0];
-        QString version = parts[1];
+    spdlog::debug("AUR request {} in {} parts", id, urls.size());
 
-        // Query AUR for latest version
-        QUrl url("https://aur.archlinux.org/rpc/");
-        QUrlQuery urlQuery;
-        urlQuery.addQueryItem("v", "5");
-        urlQuery.addQueryItem("type", "info");
-        urlQuery.addQueryItem("arg", name);
-        url.setQuery(urlQuery);
-
-        QNetworkRequest request(url);
-        auto reply = m_networkManager->get(request);
-
-        QEventLoop loop;
-        connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-
-        // Interrupts a request that's already in flight (not just the gap
-        // between packages), so cancellation is prompt even if the AUR RPC
-        // is slow or unreachable.
-        std::stop_callback stopCallback(stopToken, [&loop]() { loop.quit(); });
-
-        loop.exec();
-
-        if (stopToken.stop_requested())
-        {
-            reply->abort();
-            reply->deleteLater();
-            spdlog::info("AUR update check cancelled");
-            break;
-        }
-
-        if (reply->error() == QNetworkReply::NoError)
-        {
-            QByteArray data = reply->readAll();
-            QJsonDocument doc = QJsonDocument::fromJson(data);
-            QJsonObject root = doc.object();
-            QJsonArray results = root["results"].toArray();
-
-            if (!results.isEmpty())
-            {
-                QString newVersion = results[0].toObject()["Version"].toString();
-                if (newVersion != version)
-                {
-                    UpdateInfo update;
-                    update.name = name;
-                    update.oldVersion = version;
-                    update.newVersion = newVersion;
-                    update.repository = "AUR";
-                    update.downloadSize = 0;
-                    updates.push_back(std::move(update));
-                }
-            }
-        }
-
-        reply->deleteLater();
+    for (const auto& url : urls)
+    {
+        auto* reply = m_networkManager->get(AurRpc::makeRequest(url));
+        batch.replies.append(reply);
+        connect(reply, &QNetworkReply::finished, this, [this, id, reply]() { onBatchReplyFinished(id, reply); });
     }
 
-    return updates;
+    if (urls.isEmpty())
+    {
+        // Nothing to ask; still answer asynchronously like a real request.
+        QMetaObject::invokeMethod(this, [this, id]() { finishBatch(id); }, Qt::QueuedConnection);
+    }
+
+    return id;
+}
+
+void AurHelper::onBatchReplyFinished(quint64 requestId, QNetworkReply* reply)
+{
+    reply->deleteLater();
+
+    auto it = m_batches.find(requestId);
+    if (it == m_batches.end())
+    {
+        return;  // cancelled, or an earlier part already failed
+    }
+    it->replies.removeOne(reply);
+
+    QString failure;
+    if (reply->error() != QNetworkReply::NoError)
+    {
+        failure = reply->errorString();
+    }
+    else
+    {
+        AurRpc::Reply parsed = AurRpc::parseReply(reply->readAll());
+        if (parsed.ok)
+        {
+            it->packages.append(std::move(parsed.packages));
+        }
+        else
+        {
+            failure = parsed.error;
+        }
+    }
+
+    if (!failure.isEmpty())
+    {
+        const BatchKind kind = it->kind;
+        cancel(requestId);
+        spdlog::error("AUR request failed: {}", failure.toStdString());
+        switch (kind)
+        {
+        case BatchKind::Info:
+            emit infoFailed(requestId, failure);
+            break;
+        case BatchKind::Updates:
+            emit updatesCheckFailed(requestId, failure);
+            break;
+        case BatchKind::Search:
+            emit searchFailed(requestId, failure);
+            break;
+        }
+        return;
+    }
+
+    if (it->replies.isEmpty())
+    {
+        finishBatch(requestId);
+    }
+}
+
+void AurHelper::finishBatch(quint64 requestId)
+{
+    auto it = m_batches.find(requestId);
+    if (it == m_batches.end())
+    {
+        return;
+    }
+
+    const Batch batch = std::move(*it);
+    m_batches.erase(it);
+
+    switch (batch.kind)
+    {
+    case BatchKind::Info:
+        emit infoReceived(requestId, batch.packages);
+        break;
+    case BatchKind::Updates:
+        emit updatesChecked(requestId, AurRpc::findUpdates(batch.installed, batch.packages));
+        break;
+    case BatchKind::Search:
+        spdlog::info("Found {} AUR packages", batch.packages.size());
+        emit searchReceived(requestId, batch.packages);
+        break;
+    }
 }

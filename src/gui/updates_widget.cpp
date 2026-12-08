@@ -2,12 +2,16 @@
 #include "../core/alpm_wrapper.h"
 #include "../core/aur_helper.h"
 #include "../core/package_manager.h"
+#include "../core/partial_upgrade.h"
 #include "../utils/logging.h"
+#include "partial_upgrade_prompt.h"
+#include "plain_text_log.h"
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QMessageBox>
 #include <QStyle>
 #include <QTextCursor>
+#include <QtConcurrent>
 
 class UpdateItem : public QWidget
 {
@@ -27,18 +31,24 @@ public:
 
         auto* infoLayout = new QVBoxLayout();
 
-        auto* nameLabel = new QLabel(m_info.name, this);
+        auto* nameLabel = new QLabel(this);
+        nameLabel->setTextFormat(Qt::PlainText);
+        nameLabel->setText(m_info.name);
         auto nameFont = nameLabel->font();
         nameFont.setBold(true);
         nameFont.setPointSize(12);
         nameLabel->setFont(nameFont);
         infoLayout->addWidget(nameLabel);
 
-        auto* versionLabel = new QLabel(QString("%1 → %2").arg(m_info.oldVersion, m_info.newVersion), this);
+        auto* versionLabel = new QLabel(this);
+        versionLabel->setTextFormat(Qt::PlainText);
+        versionLabel->setText(QString("%1 → %2").arg(m_info.oldVersion, m_info.newVersion));
         versionLabel->setProperty("class", "secondary-text");
         infoLayout->addWidget(versionLabel);
 
-        auto* repoLabel = new QLabel(m_info.repository, this);
+        auto* repoLabel = new QLabel(this);
+        repoLabel->setTextFormat(Qt::PlainText);
+        repoLabel->setText(m_info.repository);
         repoLabel->setProperty("class", "dim-text");
         infoLayout->addWidget(repoLabel);
 
@@ -54,7 +64,9 @@ public:
 
         auto* updateButton = new QPushButton("Update", this);
         updateButton->setMinimumWidth(100);
-        connect(updateButton, &QPushButton::clicked, [this]() { emit updateRequested(m_info.name); });
+        // Pass the whole UpdateInfo: the repository decides whether this goes
+        // to pacman or to the AUR helper.
+        connect(updateButton, &QPushButton::clicked, this, [this]() { emit updateRequested(m_info); });
         layout->addWidget(updateButton);
 
         setLayout(layout);
@@ -62,7 +74,7 @@ public:
     }
 
 signals:
-    void updateRequested(const QString& packageName);
+    void updateRequested(const UpdateInfo& info);
 
 private:
     UpdateInfo m_info;
@@ -105,9 +117,15 @@ UpdatesWidget::UpdatesWidget(QWidget* parent)
     , m_toggleLogButton(new QPushButton("Show Logs", this))
     , m_logWidget(new QWidget(this))
     , m_logViewer(new QTextEdit(this))
+    , m_repoScanWatcher(new QFutureWatcher<RepoScan>(this))
+    , m_aurHelper(new AurHelper(this))
 {
 
     setupUi();
+
+    connect(m_repoScanWatcher, &QFutureWatcher<RepoScan>::finished, this, &UpdatesWidget::onRepoScanFinished);
+    connect(m_aurHelper, &AurHelper::updatesChecked, this, &UpdatesWidget::onAurUpdatesChecked);
+    connect(m_aurHelper, &AurHelper::updatesCheckFailed, this, &UpdatesWidget::onAurUpdatesFailed);
 
     // Connect to PackageManager signals
     connect(&PackageManager::instance(), &PackageManager::operationStarted, this, &UpdatesWidget::onOperationStarted);
@@ -144,6 +162,19 @@ void UpdatesWidget::setupUi()
     connect(m_updateAllButton, &QPushButton::clicked, this, &UpdatesWidget::onUpdateAll);
     headerLayout->addWidget(m_updateAllButton);
 
+    m_cancelButton = new QPushButton(tr("Cancel"), this);
+    m_cancelButton->setMinimumHeight(35);
+    m_cancelButton->hide();
+    connect(m_cancelButton,
+            &QPushButton::clicked,
+            this,
+            [this]()
+            {
+                m_cancelButton->setEnabled(false);
+                PackageManager::instance().cancelRunningOperation();
+            });
+    headerLayout->addWidget(m_cancelButton);
+
     mainLayout->addLayout(headerLayout);
 
     // Search bar
@@ -156,6 +187,8 @@ void UpdatesWidget::setupUi()
 
     // Status label
     m_statusLabel->setAlignment(Qt::AlignCenter);
+    m_statusLabel->setTextFormat(Qt::PlainText);  // may carry AUR error text
+    m_statusLabel->setWordWrap(true);
     m_statusLabel->setText("Click 'Check for Updates' to scan for available updates");
     mainLayout->addWidget(m_statusLabel);
 
@@ -220,63 +253,110 @@ void UpdatesWidget::checkForUpdates()
 
     clearUpdates();
 
-    // Reassigning a running jthread auto-requests-stop and joins the
-    // previous one first, so a still-running check gets cancelled here
-    // rather than running concurrently with this one.
-    m_updateCheckThread = std::jthread(
-        [this](std::stop_token stopToken)
+    // A new generation: answers to a still-running previous check are dropped.
+    if (m_aurRequestId != 0)
+    {
+        m_aurHelper->cancel(m_aurRequestId);
+        m_aurRequestId = 0;
+    }
+    const quint64 generation = m_check.start();
+
+    // The libalpm part runs on a worker; the lambda owns copies of everything
+    // it uses, so it is safe even if this widget is gone when it finishes.
+    m_repoScanWatcher->setFuture(QtConcurrent::run(
+        [generation]()
         {
-            auto updates = AlpmWrapper::instance().getAvailableUpdates();
+            auto& alpm = AlpmWrapper::instance();
+            return RepoScan { generation, alpm.getAvailableUpdates(), alpm.getForeignPackages() };
+        }));
+}
 
-            // Also check AUR updates
-            AurHelper aurHelper;
-            auto aurUpdates = aurHelper.checkAurUpdates(stopToken);
-            updates.append(aurUpdates);
+void UpdatesWidget::onRepoScanFinished()
+{
+    const RepoScan scan = m_repoScanWatcher->result();
+    if (!m_check.setLocal(scan.generation, scan.updates))
+    {
+        return;  // superseded by a newer check
+    }
 
-            if (stopToken.stop_requested())
-            {
-                return;
-            }
+    m_aurRequestId = m_aurHelper->checkUpdates(scan.foreignPackages);
+}
 
-            QMetaObject::invokeMethod(
-                this,
-                [this, updates]()
-                {
-                    m_updates = updates;
-                    m_filteredUpdates = updates;
+void UpdatesWidget::onAurUpdatesChecked(quint64 requestId, const QVector<UpdateInfo>& updates)
+{
+    if (requestId != m_aurRequestId)
+    {
+        return;
+    }
+    m_aurRequestId = 0;
+    if (m_check.setRemote(m_check.generation(), updates))
+    {
+        applyCheckResults();
+    }
+}
 
-                    m_checkButton->setEnabled(true);
-                    m_checkButton->setText("Check for Updates");
+void UpdatesWidget::onAurUpdatesFailed(quint64 requestId, const QString& message)
+{
+    if (requestId != m_aurRequestId)
+    {
+        return;
+    }
+    m_aurRequestId = 0;
+    if (m_check.setRemoteFailed(m_check.generation(), message))
+    {
+        applyCheckResults();
+    }
+}
 
-                    if (updates.isEmpty())
-                    {
-                        m_statusLabel->setText("Your system is up to date!");
-                        m_countLabel->clear();
-                        m_searchInput->setEnabled(false);
-                    }
-                    else
-                    {
-                        m_statusLabel->hide();
-                        m_countLabel->setText(QString("%1 updates available").arg(updates.size()));
-                        m_updateAllButton->setEnabled(true);
-                        m_searchInput->setEnabled(true);
+void UpdatesWidget::applyCheckResults()
+{
+    const QVector<UpdateInfo> updates = m_check.results();
+    m_updates = updates;
+    m_filteredUpdates = updates;
 
-                        // Apply any existing search filter
-                        QString searchText = m_searchInput->text();
-                        if (!searchText.isEmpty())
-                        {
-                            filterUpdates(searchText);
-                        }
-                        else
-                        {
-                            displayUpdates(updates);
-                        }
-                    }
+    m_checkButton->setEnabled(true);
+    m_checkButton->setText("Check for Updates");
 
-                    spdlog::info("{}", (QString("Found %1 updates").arg(updates.size())).toStdString());
-                },
-                Qt::QueuedConnection);
-        });
+    // Repository updates are still shown when the AUR could not be reached.
+    const QString aurNotice = m_check.remoteFailed() ? tr("AUR unavailable: %1").arg(m_check.remoteError()) : QString();
+
+    if (updates.isEmpty())
+    {
+        m_statusLabel->setText(
+            aurNotice.isEmpty()
+                ? QStringLiteral("Your system is up to date!")
+                : tr("No repository updates found. AUR updates could not be checked.\n%1").arg(aurNotice));
+        m_countLabel->clear();
+        m_searchInput->setEnabled(false);
+    }
+    else
+    {
+        if (aurNotice.isEmpty())
+        {
+            m_statusLabel->hide();
+        }
+        else
+        {
+            m_statusLabel->setText(aurNotice);
+            m_statusLabel->show();
+        }
+        m_countLabel->setText(QString("%1 updates available").arg(updates.size()));
+        m_updateAllButton->setEnabled(true);
+        m_searchInput->setEnabled(true);
+
+        // Apply any existing search filter
+        QString searchText = m_searchInput->text();
+        if (!searchText.isEmpty())
+        {
+            filterUpdates(searchText);
+        }
+        else
+        {
+            displayUpdates(updates);
+        }
+    }
+
+    spdlog::info("{}", (QString("Found %1 updates").arg(updates.size())).toStdString());
 }
 
 void UpdatesWidget::displayUpdates(const QVector<UpdateInfo>& updates)
@@ -357,17 +437,36 @@ void UpdatesWidget::onUpdateAll()
     }
 }
 
-void UpdatesWidget::onUpdateSingle(const QString& packageName)
+void UpdatesWidget::onUpdateSingle(const UpdateInfo& info)
 {
     auto reply = QMessageBox::question(this,
                                        "Update Package",
-                                       QString("Are you sure you want to update %1?").arg(packageName),
+                                       QString("Are you sure you want to update %1?").arg(info.name),
                                        QMessageBox::Yes | QMessageBox::No);
 
-    if (reply == QMessageBox::Yes)
+    if (reply != QMessageBox::Yes)
     {
-        PackageManager::instance().updatePackage(packageName);
+        return;
     }
+
+    // Updating one repo package while others are pending is a partial upgrade.
+    const QStringList pending = PartialUpgrade::otherPendingRepoUpdates(info.name, info.repository, m_updates);
+    if (!pending.isEmpty())
+    {
+        switch (askAboutPartialUpgrade(this, info.name, pending, tr("Update Only This Package")))
+        {
+        case PartialUpgradeChoice::UpgradeSystemFirst:
+            // A full repo upgrade includes this package's update.
+            PackageManager::instance().updateAllPackages(PackageManager::UpgradeScope::RepositoriesOnly);
+            return;
+        case PartialUpgradeChoice::Continue:
+            break;
+        case PartialUpgradeChoice::Cancel:
+            return;
+        }
+    }
+
+    PackageManager::instance().updatePackage(info.name, info.repository);
 }
 
 QString UpdatesWidget::formatSize(qint64 bytes)
@@ -432,6 +531,8 @@ void UpdatesWidget::onOperationStarted(const QString& message)
     showProgress(message);
     m_updateAllButton->setEnabled(false);
     m_checkButton->setEnabled(false);
+    m_cancelButton->setEnabled(true);
+    m_cancelButton->setVisible(PackageManager::instance().isAurOperationRunning());
 
     // Disable all individual update buttons
     for (int i = 0; i < m_contentLayout->count() - 1; ++i)
@@ -448,7 +549,7 @@ void UpdatesWidget::onOperationStarted(const QString& message)
 
 void UpdatesWidget::onOperationOutput(const QString& output)
 {
-    m_logViewer->append(output);
+    appendPlainText(m_logViewer, output);
 
     // Auto-scroll to bottom
     auto cursor = m_logViewer->textCursor();
@@ -457,7 +558,14 @@ void UpdatesWidget::onOperationOutput(const QString& output)
 
     // Try to parse progress information from output
     // This is a simple implementation - could be enhanced
-    if (output.contains("downloading", Qt::CaseInsensitive))
+    const QString trimmed = output.trimmed();
+    if (trimmed.startsWith(QLatin1String(">> ")) && !trimmed.startsWith(QLatin1String(">> Executing:")))
+    {
+        // An AUR pipeline stage ("Building foo ... (1 of 2)").
+        m_progressLabel->setText(trimmed.mid(3));
+        m_progressBar->setRange(0, 0);
+    }
+    else if (output.contains("downloading", Qt::CaseInsensitive))
     {
         m_progressLabel->setText("Downloading packages...");
         m_progressBar->setRange(0, 0);  // Indeterminate
@@ -471,14 +579,18 @@ void UpdatesWidget::onOperationOutput(const QString& output)
 
 void UpdatesWidget::onOperationCompleted(bool success, const QString& message)
 {
-    Q_UNUSED(success);
-    Q_UNUSED(message);
-
     // Refresh ALPM state so subsequent queries reflect the changes
     AlpmWrapper::instance().release();
     AlpmWrapper::instance().initialize();
 
     hideProgress();
+    m_cancelButton->hide();
+    // The result, e.g. why an AUR build stopped; shown in the log.
+    appendPlainText(m_logViewer, message);
+    if (!success && !m_logVisible)
+    {
+        toggleLogViewer();
+    }
 
     m_updateAllButton->setEnabled(!m_updates.isEmpty());
     m_checkButton->setEnabled(true);
@@ -505,6 +617,7 @@ void UpdatesWidget::onOperationError(const QString& error)
     AlpmWrapper::instance().initialize();
 
     hideProgress();
+    m_cancelButton->hide();
 
     m_updateAllButton->setEnabled(!m_updates.isEmpty());
     m_checkButton->setEnabled(true);

@@ -6,6 +6,15 @@ ProgressParseResult parseOperationProgress(const QString& output)
 {
     ProgressParseResult result;
 
+    // AUR pipeline stage lines (">> Building foo 1.0-1 ... (1 of 2)") are the
+    // status as they are; ">> Executing: <command>" stays in the log only.
+    const QString trimmed = output.trimmed();
+    if (trimmed.startsWith(QLatin1String(">> ")) && !trimmed.startsWith(QLatin1String(">> Executing:")))
+    {
+        result.statusText = trimmed.mid(3);
+        return result;
+    }
+
     // Pattern: "downloading..." or "installing..."
     if (output.contains("downloading", Qt::CaseInsensitive))
     {

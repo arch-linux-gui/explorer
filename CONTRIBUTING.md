@@ -105,17 +105,38 @@ Handles AUR integration:
 - Update checking for AUR packages
 
 #### PackageManager (Singleton)
-Manages package operations with proper privilege escalation:
-- Install/uninstall packages
-- Update operations
-- Automatic helper detection (yay/paru/pacman)
-- Process management with signals
+Runs package operations, one at a time, and reports them with
+`operationStarted`/`operationOutput`/`operationCompleted`/`operationError`:
+- Repository install/uninstall/update and the system upgrade go through
+  `HelperClient` to `explorer-helper`
+- AUR installs and upgrades go to an `AurBackend`; `MainWindow` installs
+  an `AurPipelineBackend` with `setAurBackend()` at startup
+- Cancel asks the helper to interrupt its pacman (`Cancel(id)`), or the
+  AUR backend to stop its current step
+
+#### HelperClient
+Asynchronous client of the `org.arkalinuxgui.Explorer1` D-Bus interface
+(`helper_client.h`). Each call returns a request id; operations report
+`operationStarted`, `operationOutput` lines and one `operationFinished`;
+refusals (not authorized, busy, invalid argument, helper not installed)
+arrive as `requestFailed` with a user-facing message. `SettingsWidget` has
+its own instance for repository changes and the stale-lock removal.
+
+### explorer-helper (src/daemon)
+The root D-Bus helper. It is D-Bus activated on the system bus, checks
+polkit before every method, validates package names, builds pacman's argv
+itself (`--` before targets, never a shell), sends output only to the
+caller, and exits when idle. `helper_core` holds its D-Bus-free logic and
+is unit tested; `tests/test_helper_integration.cpp` runs the binary end to
+end on a session bus. `--session-bus` and the `EXPLORER_HELPER_*`
+variables exist for tests only, are ignored on the system bus, and
+`--session-bus` is refused as root.
 
 #### pacman_conf / progress_parser
 Pure, dependency-free logic pulled out of GUI classes specifically so it can
 be unit tested: `pacman_conf` scans `pacman.conf` text for `[multilib]`/
 `[chaotic-aur]` section state (`SettingsWidget` reads the file and calls
-into it); `progress_parser` turns raw pacman/yay/paru output lines into a
+into it); `progress_parser` turns raw pacman/makepkg output lines into a
 `ProgressParseResult` (`PackageDetailsDialog` applies the result to its
 widgets). When adding logic to a GUI class, prefer this pattern — a free
 function in `core` taking plain data in and returning plain data out — over
@@ -195,17 +216,20 @@ cd build
 ctest --output-on-failure
 ```
 
-**Scope is pure logic only.** `AlpmWrapper` and `PackageManager` are hard
-singletons that talk to real `libalpm`/`pkexec`/`/etc/pacman.conf` and
-aren't mocked yet — a full ALPM mock backend is planned once the
-architecture cleanup gives it a real seam to mock against. Everything
-currently covered is a free function that takes plain data (a `QJsonObject`,
-a `QString`) and returns plain data, with no Qt Widgets or I/O:
+**Unit tests cover pure logic.** `AlpmWrapper` is a hard singleton that
+talks to the real `libalpm` and isn't mocked yet — a full ALPM mock backend
+is planned once the architecture cleanup gives it a real seam to mock
+against. `HelperClient`, `PackageManager` and `explorer-helper` are covered
+by the integration test (`helper_integration`), which CTest runs under
+`dbus-run-session` with a stub polkit authority and a fake pacman script;
+it never needs root and is skipped when run as root. The unit tests cover
+free functions that take plain data (a `QJsonObject`, a `QString`) and
+return plain data, with no Qt Widgets or I/O, for example:
 
 - `AurHelper::parseAurPackage` — AUR JSON → `PackageInfo`
 - `PacmanConf::isMultilibEnabled` / `isChaoticAurEnabled` — `pacman.conf`
   section-state parsing
-- `parseOperationProgress` — pacman/yay/paru output line → `ProgressParseResult`
+- `parseOperationProgress` — pacman/makepkg output line → `ProgressParseResult`
 
 When you add a test-worthy piece of logic to a GUI class, pull it out the
 same way (see [pacman_conf / progress_parser](#pacman_conf--progress_parser)
@@ -215,14 +239,46 @@ above) rather than writing it inline in a slot.
 the `tests/` subdirectory and the `find_package(Catch2 3 REQUIRED)` call —
 pass `-DBUILD_TESTING=OFF` to skip both if you don't have `catch2` installed.
 
-## Package Helper Detection
+## AUR Builds
 
-The application automatically detects available package helpers in this order:
+Explorer builds AUR packages itself; there is no yay/paru dependency.
+`AurPipelineBackend` (`core/aur_pipeline_backend.*`) is the state machine:
 
-1. **yay** - Preferred for AUR support
-2. **paru** - Alternative AUR helper
-3. **pacman** - Fallback (official repos only)
+1. **Resolving**: AUR RPC lookups give each name's pkgbase; `AurBuildJob`
+   clones (or pulls) `~/.cache/explorer/aur/<pkgbase>` and reads the
+   committed `.SRCINFO` (never `makepkg --printsrcinfo`, which would run the
+   PKGBUILD); `planAurBuild()` is re-run until nothing is missing.
+2. **Reviewing**: `reviewRequested(AurReview)` for every base in build
+   order, the first one with the plan summary; `MainWindow` shows a
+   `PkgbuildReviewDialog` and answers `acceptReview(id)`/`rejectReview(id)`.
+   Nothing is installed or built before every PKGBUILD is approved.
+3. One helper `Install(repoPackages, asDeps=true)`, then for each base:
+   re-check its dependencies, `makepkg --noconfirm` (no `-s`, as the user),
+   `InstallBuilt(fds, asDeps)` with only the requested split packages.
 
-## Privilege Escalation
+`upgradeAll()` runs `Upgrade()` first, then the same steps for installed
+foreign packages with AUR updates. The system pieces (libalpm lookups, the
+AUR RPC, git/makepkg paths, the helper via `HelperOperations`) are
+injectable; `tests/test_aur_pipeline_backend.cpp` drives it with fakes and
+the integration test runs it against the real helper with a real makepkg.
 
-Package operations require root privileges. The application uses `pkexec` (PolicyKit) for secure privilege escalation. Ensure PolicyKit is properly configured on your system.
+## Privileges
+
+Explorer itself never runs as root. Root operations (repository installs,
+removals and upgrades, enabling or disabling `multilib`/`chaotic-aur`,
+removing a stale pacman lock) are methods of `explorer-helper` on the
+system bus, authorized by polkit:
+
+- `org.arkalinuxgui.explorer.manage-packages` (`auth_admin_keep`)
+- `org.arkalinuxgui.explorer.configure-repositories` (`auth_admin`)
+
+`cmake --install` installs the helper to `/usr/lib/explorer/`, together
+with its D-Bus policy and activation files, systemd unit and polkit policy
+(see the README). An `explorer` run from the build directory uses the
+helper installed on the system; to try changes to the helper without
+installing it, run `build/src/daemon/explorer-helper --session-bus` and
+start the app with `EXPLORER_HELPER_BUS=session` (see the README and the
+integration test for a stub polkit and fake pacman).
+
+New privileged features belong in the helper as a narrow method with
+validated arguments; the app never elevates a process itself.

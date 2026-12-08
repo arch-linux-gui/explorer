@@ -18,12 +18,13 @@ class PackageCard : public QWidget
     Q_OBJECT
 
 public:
-    explicit PackageCard(const PackageInfo& info, QWidget* parent = nullptr);
+    // `installed` sets the badge; the card never queries libalpm itself, so
+    // callers look the state up once for all cards (on a worker thread).
+    PackageCard(const PackageInfo& info, bool installed, QWidget* parent = nullptr);
     ~PackageCard() override = default;
 
     const PackageInfo& packageInfo() const { return m_info; }
     void updateInstallStatus(bool installed);
-    void checkInstallStatus();
 
 signals:
     void clicked(const PackageInfo& info);
