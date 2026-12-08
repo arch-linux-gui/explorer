@@ -9,6 +9,7 @@
 #include <QString>
 #include <QStringList>
 #include <functional>
+#include <unistd.h>
 
 /**
  * @brief Programs and paths an AurBuildJob uses. Defaults are the real ones;
@@ -21,6 +22,9 @@ struct AurBuildJobConfig
     // Parent of the per-pkgbase clones. Empty: AurBuildJob::defaultCacheRoot().
     QString cacheRoot;
     QString aurUrl = QStringLiteral("https://aur.archlinux.org");
+    // Whether the job runs as root, which it refuses. Tests replace it, so
+    // they behave the same whoever runs them (CI containers run as root).
+    std::function<bool()> runningAsRoot = [] { return geteuid() == 0; };
 };
 
 /**

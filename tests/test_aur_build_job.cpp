@@ -101,6 +101,7 @@ public:
         config.makepkgProgram = path("makepkg");
         config.cacheRoot = path("cache/aur");
         config.aurUrl = "https://aur.example.org";
+        config.runningAsRoot = [] { return false; };
         return config;
     }
 
@@ -339,6 +340,18 @@ TEST_CASE("AurBuildJob propagates failures", "[aur_build_job]")
         job.start();
         REQUIRE(TestApp::waitFor([&] { return rec.done; }));
         REQUIRE(rec.error.contains("Could not run"));
+    }
+    SECTION("running as root never reaches git")
+    {
+        AurBuildJobConfig config = tools.config();
+        config.runningAsRoot = [] { return true; };
+        AurBuildJob job("foo", config);
+        JobRecorder rec(job);
+        job.start();
+        REQUIRE_FALSE(rec.done);  // reported asynchronously
+        REQUIRE(TestApp::waitFor([&] { return rec.done; }));
+        REQUIRE(rec.error.contains("never built as root"));
+        REQUIRE(tools.log().isEmpty());
     }
     SECTION("invalid pkgbase never reaches git")
     {

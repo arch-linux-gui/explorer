@@ -180,6 +180,7 @@ struct Fixture
         services.buildJobConfig.makepkgProgram = path("makepkg");
         services.buildJobConfig.cacheRoot = path("cache");
         services.buildJobConfig.aurUrl = "https://aur.example.org";
+        services.buildJobConfig.runningAsRoot = [] { return false; };
 
         backend = std::make_unique<AurPipelineBackend>(helper, services);
         QObject::connect(backend.get(), &AurBackend::output, &context, [this](const QString& t) { output += t; });
@@ -266,7 +267,8 @@ struct Fixture
 
     bool waitReviews(int count)
     {
-        return TestApp::waitFor([this, count] { return reviews.size() >= count || done; });
+        TestApp::waitFor([this, count] { return reviews.size() >= count || done; });
+        return reviews.size() >= count;
     }
     bool waitDone()
     {

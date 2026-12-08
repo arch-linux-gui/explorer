@@ -87,7 +87,7 @@ void AurBuildJob::start()
     setStage(Stage::Fetching);
 
     QString problem;
-    if (geteuid() == 0)
+    if (m_config.runningAsRoot && m_config.runningAsRoot())
     {
         problem = tr("AUR packages are never built as root");
     }
