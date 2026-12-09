@@ -8,7 +8,7 @@ A modern, native package manager for Arch Linux built with Qt6 and C++20. This i
 - **View Installed Packages**: Browse and manage installed packages
 - **Check for Updates**: View available updates for both official and AUR packages
 - **Package Management**: Install, uninstall, and update packages
-- **Repository settings**: Turn on multilib, ALG's own repositories (`[alg-repo]` for ALG apps such as archer, explorer and calamares; `[alg-settings]` for the desktop defaults) and Chaotic-AUR from the Settings tab. The live ISO ships only Arch's `[core]` and `[extra]`, so installed systems get the ALG repositories only when you enable them here. Chaotic-AUR needs `[alg-repo]` enabled and synced first, because its keyring and mirrorlist are installed from it
+- **Repository settings**: Turn on multilib, ALG's own repositories (`[alg-repo]` for ALG apps such as archer, explorer and calamares; `[alg-settings]` for the desktop defaults) and Chaotic-AUR from the Settings tab. The live ISO ships only Arch's `[core]` and `[extra]`, so installed systems get the ALG repositories only when you enable them here. Chaotic-AUR is set up the way [its documentation](https://aur.chaotic.cx/docs#setup) describes: its signing key is received from keyserver.ubuntu.com (pinned by fingerprint) and locally signed, `chaotic-keyring` and `chaotic-mirrorlist` are installed from Chaotic-AUR's CDN, and `[chaotic-aur]` is appended to `pacman.conf`; then Explorer offers the full `pacman -Syu`. The key is set up again every time, since a new pacman keyring (the live ISO makes one on every boot) lacks it; run **Setup Chaotic-AUR** again to repair it
 - **Modern UI**: Clean, dark-themed interface with responsive design
 - **Privileged helper**: Repository installs, removals, upgrades and `pacman.conf` changes run in `explorer-helper`, a small root D-Bus service that asks polkit first; the app itself never runs as root
 - **AUR builds without an AUR helper**: Explorer fetches AUR packages with git, shows you each PKGBUILD to approve, builds them with makepkg as your user and installs the result through `explorer-helper`; no yay or paru needed
@@ -117,6 +117,7 @@ your session bus and point the app at it:
 
 ```bash
 EXPLORER_HELPER_PACMAN=/path/to/fake-pacman \
+EXPLORER_HELPER_PACMAN_KEY=/path/to/fake-pacman-key \
 EXPLORER_HELPER_PACMAN_CONF=/tmp/test-pacman.conf \
     ./build/src/daemon/explorer-helper --session-bus &
 EXPLORER_HELPER_BUS=session ./build/explorer

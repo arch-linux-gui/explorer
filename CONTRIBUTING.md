@@ -126,7 +126,11 @@ its own instance for repository changes and the stale-lock removal.
 The root D-Bus helper. It is D-Bus activated on the system bus, checks
 polkit before every method, validates package names, builds pacman's argv
 itself (`--` before targets, never a shell), sends output only to the
-caller, and exits when idle. `helper_core` holds its D-Bus-free logic and
+caller, and exits when idle. `chaotic_aur.{h,cpp}` holds the Chaotic-AUR
+setup that enabling `chaotic-aur` runs every time, after Chaotic-AUR's
+instructions: the pinned key fingerprint, keyserver and package URLs, the
+`pacman-key --recv-keys`/`--finger`/`--lsign-key` and `pacman -U` argv,
+and the check that the received key has the pinned fingerprint. `helper_core` holds its D-Bus-free logic and
 is unit tested; `tests/test_helper_integration.cpp` runs the binary end to
 end on a session bus. `--session-bus` and the `EXPLORER_HELPER_*`
 variables exist for tests only, are ignored on the system bus, and
@@ -266,9 +270,9 @@ the integration test runs it against the real helper with a real makepkg.
 ## Privileges
 
 Explorer itself never runs as root. Root operations (repository installs,
-removals and upgrades, enabling or disabling `multilib`, `alg-repo`, `alg-settings` or
-`chaotic-aur`,
-removing a stale pacman lock) are methods of `explorer-helper` on the
+removals and upgrades, enabling or disabling `multilib`, `alg-repo`,
+`alg-settings` or `chaotic-aur` (including Chaotic-AUR's key, keyring and
+mirrorlist), removing a stale pacman lock) are methods of `explorer-helper` on the
 system bus, authorized by polkit:
 
 - `org.arkalinuxgui.explorer.manage-packages` (`auth_admin_keep`)
