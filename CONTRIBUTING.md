@@ -134,8 +134,8 @@ variables exist for tests only, are ignored on the system bus, and
 
 #### pacman_conf / progress_parser
 Pure, dependency-free logic pulled out of GUI classes specifically so it can
-be unit tested: `pacman_conf` scans `pacman.conf` text for `[multilib]`/
-`[chaotic-aur]` section state (`SettingsWidget` reads the file and calls
+be unit tested: `pacman_conf` scans `pacman.conf` text for the state of
+a repository section such as `[multilib]` or `[alg-repo]` (`SettingsWidget` reads the file and calls
 into it); `progress_parser` turns raw pacman/makepkg output lines into a
 `ProgressParseResult` (`PackageDetailsDialog` applies the result to its
 widgets). When adding logic to a GUI class, prefer this pattern — a free
@@ -227,8 +227,9 @@ free functions that take plain data (a `QJsonObject`, a `QString`) and
 return plain data, with no Qt Widgets or I/O, for example:
 
 - `AurHelper::parseAurPackage` — AUR JSON → `PackageInfo`
-- `PacmanConf::isMultilibEnabled` / `isChaoticAurEnabled` — `pacman.conf`
-  section-state parsing
+- `PacmanConf::isRepositoryEnabled` — `pacman.conf` section-state parsing
+- `PacmanConfEdit::setRepositoryEnabled` — enabling or disabling a section,
+  given the lines a new section gets (`HelperCommands::defaultSectionBody`)
 - `parseOperationProgress` — pacman/makepkg output line → `ProgressParseResult`
 
 When you add a test-worthy piece of logic to a GUI class, pull it out the
@@ -265,7 +266,8 @@ the integration test runs it against the real helper with a real makepkg.
 ## Privileges
 
 Explorer itself never runs as root. Root operations (repository installs,
-removals and upgrades, enabling or disabling `multilib`/`chaotic-aur`,
+removals and upgrades, enabling or disabling `multilib`, `alg-repo`, `alg-settings` or
+`chaotic-aur`,
 removing a stale pacman lock) are methods of `explorer-helper` on the
 system bus, authorized by polkit:
 

@@ -8,6 +8,7 @@ A modern, native package manager for Arch Linux built with Qt6 and C++20. This i
 - **View Installed Packages**: Browse and manage installed packages
 - **Check for Updates**: View available updates for both official and AUR packages
 - **Package Management**: Install, uninstall, and update packages
+- **Repository settings**: Turn on multilib, ALG's own repositories (`[alg-repo]` for ALG apps such as archer, explorer and calamares; `[alg-settings]` for the desktop defaults) and Chaotic-AUR from the Settings tab. The live ISO ships only Arch's `[core]` and `[extra]`, so installed systems get the ALG repositories only when you enable them here. Chaotic-AUR needs `[alg-repo]` enabled and synced first, because its keyring and mirrorlist are installed from it
 - **Modern UI**: Clean, dark-themed interface with responsive design
 - **Privileged helper**: Repository installs, removals, upgrades and `pacman.conf` changes run in `explorer-helper`, a small root D-Bus service that asks polkit first; the app itself never runs as root
 - **AUR builds without an AUR helper**: Explorer fetches AUR packages with git, shows you each PKGBUILD to approve, builds them with makepkg as your user and installs the result through `explorer-helper`; no yay or paru needed
