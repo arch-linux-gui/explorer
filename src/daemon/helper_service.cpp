@@ -521,10 +521,8 @@ bool HelperService::rewritePacmanConf(const QString& repository, bool enabled)
     file.close();
 
     const QString updated = PacmanConfEdit::setRepositoryEnabled(
-        contents, repository, enabled, HelperCommands::defaultInclude(repository));
-    const bool nowEnabled = repository == QLatin1String("multilib") ? PacmanConf::isMultilibEnabled(updated)
-                                                                    : PacmanConf::isChaoticAurEnabled(updated);
-    if (nowEnabled != enabled)
+        contents, repository, enabled, HelperCommands::defaultSectionBody(repository));
+    if (PacmanConf::isRepositoryEnabled(updated, repository) != enabled)
     {
         sendOutput(QStringLiteral("cannot change [%1] in %2: unexpected file layout").arg(repository, path));
         return false;

@@ -64,13 +64,20 @@ QStringList installChaoticKeyring()
 
 bool isConfigurableRepository(const QString& repository)
 {
-    return repository == QLatin1String("multilib") || repository == QLatin1String("chaotic-aur");
+    return !defaultSectionBody(repository).isEmpty();
 }
 
-QString defaultInclude(const QString& repository)
+QStringList defaultSectionBody(const QString& repository)
 {
-    return repository == QLatin1String("chaotic-aur") ? QStringLiteral("/etc/pacman.d/chaotic-mirrorlist")
-                                                      : QStringLiteral("/etc/pacman.d/mirrorlist");
+    if (repository == QLatin1String("multilib"))
+    {
+        return { QStringLiteral("Include = /etc/pacman.d/mirrorlist") };
+    }
+    if (repository == QLatin1String("chaotic-aur"))
+    {
+        return { QStringLiteral("Include = /etc/pacman.d/chaotic-mirrorlist") };
+    }
+    return { };
 }
 
 }  // namespace HelperCommands

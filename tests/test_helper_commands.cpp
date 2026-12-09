@@ -41,6 +41,8 @@ TEST_CASE("HelperCommands accepts only multilib and chaotic-aur", "[helper_comma
     REQUIRE(HelperCommands::isConfigurableRepository("chaotic-aur"));
     REQUIRE_FALSE(HelperCommands::isConfigurableRepository("core"));
     REQUIRE_FALSE(HelperCommands::isConfigurableRepository("options"));
-    REQUIRE(HelperCommands::defaultInclude("chaotic-aur") == "/etc/pacman.d/chaotic-mirrorlist");
-    REQUIRE(HelperCommands::defaultInclude("multilib") == "/etc/pacman.d/mirrorlist");
+    REQUIRE(HelperCommands::defaultSectionBody("chaotic-aur")
+            == QStringList { "Include = /etc/pacman.d/chaotic-mirrorlist" });
+    REQUIRE(HelperCommands::defaultSectionBody("multilib") == QStringList { "Include = /etc/pacman.d/mirrorlist" });
+    REQUIRE(HelperCommands::defaultSectionBody("core").isEmpty());
 }

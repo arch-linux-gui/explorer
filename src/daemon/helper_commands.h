@@ -22,10 +22,11 @@ namespace HelperCommands
 // [alg-repo]) unless they are already present.
 [[nodiscard]] QStringList installChaoticKeyring();
 
-// Repositories SetRepositoryEnabled accepts, and the Include line used when a
-// section has to be created.
+// Repositories SetRepositoryEnabled accepts, and the lines written below the
+// header when a section has to be created (or has no Include/Server line);
+// empty for any other repository.
 [[nodiscard]] bool isConfigurableRepository(const QString& repository);
-[[nodiscard]] QString defaultInclude(const QString& repository);
+[[nodiscard]] QStringList defaultSectionBody(const QString& repository);
 
 }  // namespace HelperCommands
 
