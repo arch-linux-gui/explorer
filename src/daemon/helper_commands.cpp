@@ -77,7 +77,18 @@ QStringList defaultSectionBody(const QString& repository)
     {
         return { QStringLiteral("Include = /etc/pacman.d/chaotic-mirrorlist") };
     }
+    if (repository == QLatin1String("alg-repo") || repository == QLatin1String("alg-settings"))
+    {
+        // pacman expands $repo and $arch itself.
+        return { QStringLiteral("SigLevel = Optional TrustedOnly"),
+                 QStringLiteral("Server = https://arch-linux-gui.github.io/$repo/$arch") };
+    }
     return { };
+}
+
+QString requiredRepository(const QString& repository)
+{
+    return repository == QLatin1String("chaotic-aur") ? QStringLiteral("alg-repo") : QString();
 }
 
 }  // namespace HelperCommands

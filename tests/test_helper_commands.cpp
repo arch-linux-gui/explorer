@@ -35,14 +35,38 @@ TEST_CASE("HelperCommands::validatePackageNames rejects options and empty input"
     }
 }
 
-TEST_CASE("HelperCommands accepts only multilib and chaotic-aur", "[helper_commands]")
+TEST_CASE("HelperCommands accepts only the allow-listed repositories", "[helper_commands]")
 {
     REQUIRE(HelperCommands::isConfigurableRepository("multilib"));
     REQUIRE(HelperCommands::isConfigurableRepository("chaotic-aur"));
+    REQUIRE(HelperCommands::isConfigurableRepository("alg-repo"));
+    REQUIRE(HelperCommands::isConfigurableRepository("alg-settings"));
+    REQUIRE_FALSE(HelperCommands::isConfigurableRepository("extra"));
+    REQUIRE_FALSE(HelperCommands::isConfigurableRepository("alg"));
+    REQUIRE_FALSE(HelperCommands::isConfigurableRepository("ALG-REPO"));
+    REQUIRE_FALSE(HelperCommands::isConfigurableRepository("alg-repo]\nServer = x"));
+    REQUIRE_FALSE(HelperCommands::isConfigurableRepository(""));
     REQUIRE_FALSE(HelperCommands::isConfigurableRepository("core"));
     REQUIRE_FALSE(HelperCommands::isConfigurableRepository("options"));
     REQUIRE(HelperCommands::defaultSectionBody("chaotic-aur")
             == QStringList { "Include = /etc/pacman.d/chaotic-mirrorlist" });
     REQUIRE(HelperCommands::defaultSectionBody("multilib") == QStringList { "Include = /etc/pacman.d/mirrorlist" });
     REQUIRE(HelperCommands::defaultSectionBody("core").isEmpty());
+}
+
+TEST_CASE("HelperCommands writes fixed ALG repository sections", "[helper_commands]")
+{
+    const QStringList algBody { "SigLevel = Optional TrustedOnly",
+                                "Server = https://arch-linux-gui.github.io/$repo/$arch" };
+    REQUIRE(HelperCommands::defaultSectionBody("alg-repo") == algBody);
+    REQUIRE(HelperCommands::defaultSectionBody("alg-settings") == algBody);
+}
+
+TEST_CASE("HelperCommands: chaotic-aur requires alg-repo", "[helper_commands]")
+{
+    REQUIRE(HelperCommands::requiredRepository("chaotic-aur") == "alg-repo");
+    for (const char* repository : { "multilib", "alg-repo", "alg-settings", "core" })
+    {
+        REQUIRE(HelperCommands::requiredRepository(repository).isNull());
+    }
 }

@@ -26,7 +26,16 @@ namespace HelperCommands
 // header when a section has to be created (or has no Include/Server line);
 // empty for any other repository.
 [[nodiscard]] bool isConfigurableRepository(const QString& repository);
+//
+// multilib and chaotic-aur include a mirrorlist; ALG's own [alg-repo] and
+// [alg-settings] get fixed SigLevel and Server lines, the ones the ALG ISO
+// profiles declare. Nothing the client sends ends up in pacman.conf except
+// the (allow-listed) repository name.
 [[nodiscard]] QStringList defaultSectionBody(const QString& repository);
+// The repository that must already be enabled before `repository` can be
+// enabled, or a null string: chaotic-aur needs [alg-repo], which ships
+// chaotic-keyring and chaotic-mirrorlist.
+[[nodiscard]] QString requiredRepository(const QString& repository);
 
 }  // namespace HelperCommands
 

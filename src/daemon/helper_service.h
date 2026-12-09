@@ -94,8 +94,11 @@ public slots:
     // Copies each file into a private staging directory, checks it with
     // alpm_pkg_load, then pacman -U --noconfirm [--asdeps] -- staged files.
     Q_SCRIPTABLE QString InstallBuilt(const QList<QDBusUnixFileDescriptor>& packageFiles, bool asDeps);
-    // multilib or chaotic-aur; enabling chaotic-aur installs its keyring and
-    // mirrorlist first. pacman.conf is replaced atomically, with a .bak.
+    // multilib, chaotic-aur, alg-repo or alg-settings. Enabling chaotic-aur
+    // needs [alg-repo] enabled (Error.Failed otherwise) and installs its
+    // keyring and mirrorlist first. Never syncs the databases: the client
+    // offers a full -Syu afterwards. pacman.conf is replaced atomically, with
+    // a .bak.
     Q_SCRIPTABLE QString SetRepositoryEnabled(const QString& repository, bool enabled);
     // SIGINT to the operation's pacman (only the caller that started it).
     Q_SCRIPTABLE void Cancel(const QString& operationId);
@@ -123,6 +126,8 @@ private:
     void onStagingDone(bool asDeps);
     // Reports what it did as output lines.
     [[nodiscard]] bool rewritePacmanConf(const QString& repository, bool enabled);
+    // Whether pacman.conf enables `repository` now; false if it can't be read.
+    [[nodiscard]] bool isRepositoryEnabled(const QString& repository) const;
 
     // Sends an OperationOutput line to the owner and keeps it for the tail.
     void sendOutput(const QString& line);

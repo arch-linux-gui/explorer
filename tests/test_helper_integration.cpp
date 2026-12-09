@@ -692,6 +692,27 @@ TEST_CASE("SetRepositoryEnabled rewrites pacman.conf atomically with a backup", 
     REQUIRE(f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "multilib", false })).success);
     REQUIRE(readFile(conf) == stockPacmanConf.toUtf8());
 
+    // chaotic-aur needs [alg-repo] (it ships the keyring): refused before
+    // polkit is asked, and nothing runs.
+    const qsizetype authorizations = f.polkit.requests.size();
+    REQUIRE(errorName(f.client->call("SetRepositoryEnabled", { "chaotic-aur", true })) == HelperDBus::errorFailed);
+    REQUIRE(f.polkit.requests.size() == authorizations);
+    REQUIRE(f.pacmanCalls().isEmpty());
+    REQUIRE(readFile(conf) == stockPacmanConf.toUtf8());
+
+    // ALG's repositories get fixed sections appended, without running pacman.
+    REQUIRE(f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "alg-repo", true })).success);
+    REQUIRE(f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "alg-settings", true })).success);
+    const QString algSections = "\n[alg-repo]\nSigLevel = Optional TrustedOnly\n"
+                                "Server = https://arch-linux-gui.github.io/$repo/$arch\n"
+                                "\n[alg-settings]\nSigLevel = Optional TrustedOnly\n"
+                                "Server = https://arch-linux-gui.github.io/$repo/$arch\n";
+    REQUIRE(readFile(conf) == (stockPacmanConf + algSections).toUtf8());
+    REQUIRE(f.pacmanCalls().isEmpty());
+    REQUIRE(f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "alg-settings", false })).success);
+    REQUIRE_FALSE(PacmanConf::isRepositoryEnabled(QString::fromUtf8(readFile(conf)), "alg-settings"));
+    REQUIRE(PacmanConf::isRepositoryEnabled(QString::fromUtf8(readFile(conf)), "alg-repo"));
+
     // chaotic-aur: keyring and mirrorlist first, then the section.
     REQUIRE(f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "chaotic-aur", true })).success);
     REQUIRE(

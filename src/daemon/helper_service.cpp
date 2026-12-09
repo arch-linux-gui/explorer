@@ -225,12 +225,20 @@ QString HelperService::SetRepositoryEnabled(const QString& repository, bool enab
     if (!HelperCommands::isConfigurableRepository(repository))
     {
         sendErrorReply(QString::fromLatin1(HelperDBus::errorInvalidArgument),
-                       QStringLiteral("only multilib and chaotic-aur can be configured"));
+                       QStringLiteral("only multilib, chaotic-aur, alg-repo and alg-settings can be configured"));
         return { };
     }
     if (m_operation)
     {
         sendErrorReply(QString::fromLatin1(HelperDBus::errorBusy), busyText());
+        return { };
+    }
+    // Checked before asking for a password that would be wasted.
+    const QString required = HelperCommands::requiredRepository(repository);
+    if (enabled && !required.isNull() && !isRepositoryEnabled(required))
+    {
+        sendErrorReply(QString::fromLatin1(HelperDBus::errorFailed),
+                       QStringLiteral("enable [%1] before [%2]").arg(required, repository));
         return { };
     }
     authorizeThen(HelperDBus::actionConfigureRepositories,
@@ -541,6 +549,13 @@ bool HelperService::rewritePacmanConf(const QString& repository, bool enabled)
     }
     sendOutput(QStringLiteral("%1 [%2] in %3").arg(enabled ? "Enabled" : "Disabled", repository, path));
     return true;
+}
+
+bool HelperService::isRepositoryEnabled(const QString& repository) const
+{
+    QFile file(m_config.pacmanConf);
+    return file.open(QIODevice::ReadOnly)
+        && PacmanConf::isRepositoryEnabled(QString::fromUtf8(file.readAll()), repository);
 }
 
 QString HelperService::dbPath() const
