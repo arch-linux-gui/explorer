@@ -4,7 +4,7 @@
   "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <policyconfig>
   <vendor>Arka Linux GUI</vendor>
-  <vendor_url>https://archlinuxgui.in/</vendor_url>
+  <vendor_url>https://arkalinuxgui.org/</vendor_url>
   <icon_name>system-software-install</icon_name>
 
   <!-- Install, Remove, Upgrade, InstallBuilt, Cancel, RemoveStaleLock -->
