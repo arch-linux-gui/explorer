@@ -1,5 +1,6 @@
 #include "helper_commands.h"
 
+#include "chaotic_aur.h"
 #include "core/package_commands.h"
 
 namespace HelperCommands
@@ -56,12 +57,6 @@ QStringList installFiles(const QStringList& files, bool asDeps)
     return args << QStringLiteral("--") << files;
 }
 
-QStringList installChaoticKeyring()
-{
-    return { QStringLiteral("-S"), QStringLiteral("--needed"),        QStringLiteral("--noconfirm"),
-             QStringLiteral("--"), QStringLiteral("chaotic-keyring"), QStringLiteral("chaotic-mirrorlist") };
-}
-
 bool isConfigurableRepository(const QString& repository)
 {
     return !defaultSectionBody(repository).isEmpty();
@@ -73,9 +68,9 @@ QStringList defaultSectionBody(const QString& repository)
     {
         return { QStringLiteral("Include = /etc/pacman.d/mirrorlist") };
     }
-    if (repository == QLatin1String("chaotic-aur"))
+    if (repository == QLatin1String(ChaoticAur::repository))
     {
-        return { QStringLiteral("Include = /etc/pacman.d/chaotic-mirrorlist") };
+        return ChaoticAur::sectionBody();
     }
     if (repository == QLatin1String("alg-repo") || repository == QLatin1String("alg-settings"))
     {
@@ -84,11 +79,6 @@ QStringList defaultSectionBody(const QString& repository)
                  QStringLiteral("Server = https://arch-linux-gui.github.io/$repo/$arch") };
     }
     return { };
-}
-
-QString requiredRepository(const QString& repository)
-{
-    return repository == QLatin1String("chaotic-aur") ? QStringLiteral("alg-repo") : QString();
 }
 
 }  // namespace HelperCommands

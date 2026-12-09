@@ -12,8 +12,6 @@ TEST_CASE("HelperCommands builds pacman argv with -- before targets", "[helper_c
     REQUIRE(HelperCommands::upgrade() == QStringList { "-Syu", "--noconfirm" });
     REQUIRE(HelperCommands::installFiles({ "/s/package-1.pkg.tar" }, true)
             == QStringList { "-U", "--noconfirm", "--asdeps", "--", "/s/package-1.pkg.tar" });
-    REQUIRE(HelperCommands::installChaoticKeyring()
-            == QStringList { "-S", "--needed", "--noconfirm", "--", "chaotic-keyring", "chaotic-mirrorlist" });
 }
 
 TEST_CASE("HelperCommands::validatePackageNames rejects options and empty input", "[helper_commands]")
@@ -60,13 +58,4 @@ TEST_CASE("HelperCommands writes fixed ALG repository sections", "[helper_comman
                                 "Server = https://arch-linux-gui.github.io/$repo/$arch" };
     REQUIRE(HelperCommands::defaultSectionBody("alg-repo") == algBody);
     REQUIRE(HelperCommands::defaultSectionBody("alg-settings") == algBody);
-}
-
-TEST_CASE("HelperCommands: chaotic-aur requires alg-repo", "[helper_commands]")
-{
-    REQUIRE(HelperCommands::requiredRepository("chaotic-aur") == "alg-repo");
-    for (const char* repository : { "multilib", "alg-repo", "alg-settings", "core" })
-    {
-        REQUIRE(HelperCommands::requiredRepository(repository).isNull());
-    }
 }

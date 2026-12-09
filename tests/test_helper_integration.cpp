@@ -5,8 +5,9 @@
 // that bus: a stub polkit authority (allow/deny/hold configurable; it checks
 // the exact CheckAuthorization signature), the client that calls the helper,
 // and a second client that must not see the first one's signals. The helper
-// runs with --session-bus and a fake pacman script that logs its argv, so
-// nothing here touches the host's pacman, /etc or the system bus.
+// runs with --session-bus and fake pacman and pacman-key scripts that log
+// their argv, so nothing here touches the host's pacman, its keyring, /etc or
+// the system bus.
 #include "../src/core/aur_backend.h"
 #include "../src/core/aur_pipeline_backend.h"
 #include "../src/core/helper_client.h"
@@ -97,6 +98,31 @@ for _ in $(seq 1 400); do
 done
 if [ -e "$dir/exitcode" ]; then
     exit "$(cat "$dir/exitcode")"
+fi
+exit 0
+)SH";
+
+// Logs each invocation's argv like the fake pacman, to $dir/keycalls. For
+// --finger it prints $dir/finger, or else gpg's listing of Chaotic-AUR's
+// key; "keyexitcode" sets the exit status.
+const char fakePacmanKeyTemplate[] = R"SH(#!/bin/bash
+dir='@DIR@'
+{
+    echo CALL
+    printf '%s\n' "$@"
+    echo END
+} >> "$dir/keycalls"
+if [ "$1" = "--finger" ]; then
+    if [ -e "$dir/finger" ]; then
+        cat "$dir/finger"
+    else
+        echo 'pub   rsa2048 2018-10-20 [SC]'
+        echo '      EF92 5EA6 0F33 D0CB 85C4  4AD1 3056 5138 87B7 8AEB'
+        echo 'uid           [  full  ] Pedro Henrique Lara Campos <root@pedrohlc.com>'
+    fi
+fi
+if [ -e "$dir/keyexitcode" ]; then
+    exit "$(cat "$dir/keyexitcode")"
 fi
 exit 0
 )SH";
@@ -377,6 +403,10 @@ public:
         script.replace("@DIR@", QFile::encodeName(m_dir.path()));
         writeFile(path("fake-pacman"), script);
         REQUIRE(QFile::setPermissions(path("fake-pacman"), QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+        QByteArray keyScript = fakePacmanKeyTemplate;
+        keyScript.replace("@DIR@", QFile::encodeName(m_dir.path()));
+        writeFile(path("fake-pacman-key"), keyScript);
+        REQUIRE(QFile::setPermissions(path("fake-pacman-key"), QFileDevice::ReadOwner | QFileDevice::ExeOwner));
 
         static int counter = 0;
         m_polkitName = QString("polkit-stub-%1").arg(++counter);
@@ -387,6 +417,7 @@ public:
 
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
         env.insert("EXPLORER_HELPER_PACMAN", path("fake-pacman"));
+        env.insert("EXPLORER_HELPER_PACMAN_KEY", path("fake-pacman-key"));
         env.insert("EXPLORER_HELPER_PACMAN_CONF", path("pacman.conf"));
         env.insert("EXPLORER_HELPER_DBPATH", path("db"));
         env.insert("EXPLORER_HELPER_STAGING_DIR", path("staging"));
@@ -435,10 +466,14 @@ public:
     QString path(const QString& name) const { return m_dir.filePath(name); }
 
     // Each fake pacman invocation's argv.
-    QList<QStringList> pacmanCalls() const
+    QList<QStringList> pacmanCalls() const { return calls("calls"); }
+    // Each fake pacman-key invocation's argv.
+    QList<QStringList> pacmanKeyCalls() const { return calls("keycalls"); }
+
+    QList<QStringList> calls(const QString& log) const
     {
         QList<QStringList> calls;
-        const QStringList lines = QString::fromUtf8(readFile(path("calls"))).split('\n');
+        const QStringList lines = QString::fromUtf8(readFile(path(log))).split('\n');
         QStringList current;
         bool inCall = false;
         for (const QString& line : lines)
@@ -692,14 +727,6 @@ TEST_CASE("SetRepositoryEnabled rewrites pacman.conf atomically with a backup", 
     REQUIRE(f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "multilib", false })).success);
     REQUIRE(readFile(conf) == stockPacmanConf.toUtf8());
 
-    // chaotic-aur needs [alg-repo] (it ships the keyring): refused before
-    // polkit is asked, and nothing runs.
-    const qsizetype authorizations = f.polkit.requests.size();
-    REQUIRE(errorName(f.client->call("SetRepositoryEnabled", { "chaotic-aur", true })) == HelperDBus::errorFailed);
-    REQUIRE(f.polkit.requests.size() == authorizations);
-    REQUIRE(f.pacmanCalls().isEmpty());
-    REQUIRE(readFile(conf) == stockPacmanConf.toUtf8());
-
     // ALG's repositories get fixed sections appended, without running pacman.
     REQUIRE(f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "alg-repo", true })).success);
     REQUIRE(f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "alg-settings", true })).success);
@@ -713,19 +740,84 @@ TEST_CASE("SetRepositoryEnabled rewrites pacman.conf atomically with a backup", 
     REQUIRE_FALSE(PacmanConf::isRepositoryEnabled(QString::fromUtf8(readFile(conf)), "alg-settings"));
     REQUIRE(PacmanConf::isRepositoryEnabled(QString::fromUtf8(readFile(conf)), "alg-repo"));
 
-    // chaotic-aur: keyring and mirrorlist first, then the section.
-    REQUIRE(f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "chaotic-aur", true })).success);
-    REQUIRE(
-        f.pacmanCalls()
-        == QList<QStringList> { { "-S", "--needed", "--noconfirm", "--", "chaotic-keyring", "chaotic-mirrorlist" } });
-    REQUIRE(PacmanConf::isChaoticAurEnabled(QString::fromUtf8(readFile(conf))));
+    REQUIRE(f.pacmanKeyCalls().isEmpty());
+}
 
-    // If the keyring install fails, pacman.conf is left alone.
+TEST_CASE("Enabling chaotic-aur follows Chaotic-AUR's setup, on every run", "[integration]")
+{
+    HelperFixture f;
+    const QString conf = f.path("pacman.conf");
+    const QString key = "EF925EA60F33D0CB85C44AD13056513887B78AEB";
+    const QList<QStringList> keySteps { { "--recv-keys", key, "--keyserver", "keyserver.ubuntu.com" },
+                                        { "--finger", key },
+                                        { "--lsign-key", key } };
+    const QStringList install { "-U",
+                                "--needed",
+                                "--noconfirm",
+                                "--",
+                                "https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-keyring.pkg.tar.zst",
+                                "https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-mirrorlist.pkg.tar.zst" };
+
+    // Needs no other repository: key, keyring and mirrorlist come from
+    // Chaotic-AUR itself, then the section is appended.
+    REQUIRE(f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "chaotic-aur", true })).success);
+    REQUIRE(f.polkit.requests.last().actionId == HelperDBus::actionConfigureRepositories);
+    REQUIRE(f.pacmanKeyCalls() == keySteps);
+    REQUIRE(f.pacmanCalls() == QList<QStringList> { install });
+    REQUIRE(readFile(conf)
+            == (stockPacmanConf + "\n[chaotic-aur]\nInclude = /etc/pacman.d/chaotic-mirrorlist\n").toUtf8());
+
+    // Already enabled: the key is set up again (the keyring may be new).
+    REQUIRE(f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "chaotic-aur", true })).success);
+    REQUIRE(f.pacmanKeyCalls() == keySteps + keySteps);
+    REQUIRE(f.pacmanCalls() == QList<QStringList> { install, install });
+
     REQUIRE(f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "chaotic-aur", false })).success);
+    REQUIRE(f.pacmanKeyCalls().size() == 6);
     const QByteArray disabled = readFile(conf);
-    writeFile(f.path("exitcode"), "1\n");
-    REQUIRE_FALSE(f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "chaotic-aur", true })).success);
-    REQUIRE(readFile(conf) == disabled);
+    REQUIRE_FALSE(PacmanConf::isChaoticAurEnabled(QString::fromUtf8(disabled)));
+
+    SECTION("an unreachable keyserver stops the setup before anything is signed or installed")
+    {
+        writeFile(f.path("keyexitcode"), "2\n");
+        const FinishedSignal finished
+            = f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "chaotic-aur", true }));
+        REQUIRE_FALSE(finished.success);
+        REQUIRE(finished.message.contains("pacman-key exited with code 2"));
+        REQUIRE(finished.message.contains("Could not receive the Chaotic-AUR key"));
+        REQUIRE(f.pacmanKeyCalls().size() == 7);
+        REQUIRE(f.pacmanKeyCalls().last().first() == "--recv-keys");
+        REQUIRE(f.pacmanCalls().size() == 2);
+        REQUIRE(readFile(conf) == disabled);
+    }
+
+    SECTION("a key with another fingerprint is never signed")
+    {
+        writeFile(f.path("finger"),
+                  "pub   rsa2048 2024-01-01 [SC]\n"
+                  "      0000 0000 0000 0000 0000  0000 3056 5138 87B7 8AEB\n");
+        const FinishedSignal finished
+            = f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "chaotic-aur", true }));
+        REQUIRE_FALSE(finished.success);
+        REQUIRE(finished.message.contains("does not have the Chaotic-AUR fingerprint"));
+        REQUIRE(f.pacmanKeyCalls().size() == 8);
+        REQUIRE(f.pacmanKeyCalls().last().first() == "--finger");
+        REQUIRE(f.pacmanCalls().size() == 2);
+        REQUIRE(readFile(conf) == disabled);
+    }
+
+    SECTION("a failed keyring install leaves pacman.conf alone")
+    {
+        writeFile(f.path("exitcode"), "1\n");
+        const FinishedSignal finished
+            = f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "chaotic-aur", true }));
+        REQUIRE_FALSE(finished.success);
+        REQUIRE(finished.message.contains("pacman exited with code 1"));
+        REQUIRE(finished.message.contains("Could not install chaotic-keyring and chaotic-mirrorlist"));
+        REQUIRE(f.pacmanKeyCalls().size() == 9);
+        REQUIRE(f.pacmanCalls().size() == 3);
+        REQUIRE(readFile(conf) == disabled);
+    }
 }
 
 TEST_CASE("InstallBuilt stages a real package privately and installs it with -U", "[integration]")

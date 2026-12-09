@@ -46,7 +46,9 @@ struct HelperService::Operation
     OutputBuffer output;
     bool cancelled = false;
     QPointer<QProcess> process;
-    std::function<bool()> onSuccess;  // runs after pacman exits with 0
+    std::function<void()> onSuccess;  // runs after the process exits with 0
+    QString failure;  // last output line if the process fails
+    QStringList processOutput;  // the current process's lines
     QPointer<QFutureWatcher<Staging::Result>> staging;
     QList<QDBusUnixFileDescriptor> packageFiles;  // kept open while staging
     QString stagingDirectory;
@@ -233,14 +235,6 @@ QString HelperService::SetRepositoryEnabled(const QString& repository, bool enab
         sendErrorReply(QString::fromLatin1(HelperDBus::errorBusy), busyText());
         return { };
     }
-    // Checked before asking for a password that would be wasted.
-    const QString required = HelperCommands::requiredRepository(repository);
-    if (enabled && !required.isNull() && !isRepositoryEnabled(required))
-    {
-        sendErrorReply(QString::fromLatin1(HelperDBus::errorFailed),
-                       QStringLiteral("enable [%1] before [%2]").arg(required, repository));
-        return { };
-    }
     authorizeThen(HelperDBus::actionConfigureRepositories,
                   [this, repository, enabled](const QDBusMessage& request)
                   {
@@ -249,12 +243,12 @@ QString HelperService::SetRepositoryEnabled(const QString& repository, bool enab
                           return;
                       }
                       beginOperation(request);
-                      if (enabled && repository == QLatin1String("chaotic-aur"))
+                      if (enabled && repository == QLatin1String(ChaoticAur::repository))
                       {
                           // The repository is unusable without its key and
-                          // mirrorlist; ALG ships both in [alg-repo].
-                          startPacman(HelperCommands::installChaoticKeyring(),
-                                      [this, repository, enabled]() { return rewritePacmanConf(repository, enabled); });
+                          // mirrorlist. The key is set up on every run: the
+                          // keyring may be new (the live ISO makes one per boot).
+                          runChaoticAurSetup(ChaoticAur::setupSteps());
                           return;
                       }
                       finishOperation(rewritePacmanConf(repository, enabled));
@@ -388,15 +382,29 @@ HelperService::Operation& HelperService::beginOperation(const QDBusMessage& requ
 // pacman
 // ---------------------------------------------------------------------------
 
-void HelperService::startPacman(const QStringList& arguments, std::function<bool()> onSuccess)
+void HelperService::startPacman(const QStringList& arguments)
 {
+    startProcess(m_config.pacman, arguments);
+}
+
+void HelperService::startProcess(const QString& program,
+                                 const QStringList& arguments,
+                                 std::function<void()> onSuccess,
+                                 const QString& failure)
+{
+    if (m_operation->process)
+    {
+        m_operation->process->deleteLater();  // a finished earlier step
+    }
     auto* process = new QProcess(this);
-    process->setProgram(m_config.pacman);
+    process->setProgram(program);
     process->setArguments(arguments);
     process->setProcessChannelMode(QProcess::MergedChannels);
     process->setStandardInputFile(QProcess::nullDevice());
     m_operation->process = process;
     m_operation->onSuccess = std::move(onSuccess);
+    m_operation->failure = failure;
+    m_operation->processOutput.clear();
 
     connect(process,
             &QProcess::started,
@@ -440,8 +448,33 @@ void HelperService::startPacman(const QStringList& arguments, std::function<bool
                 }
             });
 
-    spdlog::info("running {} {}", m_config.pacman.toStdString(), arguments.join(' ').toStdString());
+    spdlog::info("running {} {}", program.toStdString(), arguments.join(' ').toStdString());
     process->start();
+}
+
+void HelperService::runChaoticAurSetup(QList<ChaoticAur::Step> steps)
+{
+    if (steps.isEmpty())
+    {
+        finishOperation(rewritePacmanConf(QString::fromLatin1(ChaoticAur::repository), true));
+        return;
+    }
+    const ChaoticAur::Step step = steps.takeFirst();
+    const QString& program = step.program == ChaoticAur::Program::PacmanKey ? m_config.pacmanKey : m_config.pacman;
+    startProcess(
+        program,
+        step.arguments,
+        [this, step, steps = std::move(steps)]()
+        {
+            if (step.checkFingerprint && !ChaoticAur::listsPinnedKey(m_operation->processOutput.join('\n')))
+            {
+                sendOutput(step.failure);
+                finishOperation(false);
+                return;
+            }
+            runChaoticAurSetup(steps);
+        },
+        step.failure);
 }
 
 void HelperService::onPacmanOutput()
@@ -451,6 +484,12 @@ void HelperService::onPacmanOutput()
     {
         sendOutputSignal(line);
     }
+    // Bounded like the tail: only short outputs (pacman-key --finger) are read.
+    m_operation->processOutput << lines;
+    if (m_operation->processOutput.size() > OutputBuffer::defaultTailLines)
+    {
+        m_operation->processOutput.remove(0, m_operation->processOutput.size() - OutputBuffer::defaultTailLines);
+    }
 }
 
 void HelperService::onPacmanFinished(int exitCode, QProcess::ExitStatus exitStatus)
@@ -459,6 +498,7 @@ void HelperService::onPacmanFinished(int exitCode, QProcess::ExitStatus exitStat
     for (const QString& line : m_operation->output.finish())
     {
         sendOutputSignal(line);
+        m_operation->processOutput << line;
     }
 
     if (m_operation->cancelled)
@@ -469,14 +509,25 @@ void HelperService::onPacmanFinished(int exitCode, QProcess::ExitStatus exitStat
     }
     if (exitStatus != QProcess::NormalExit || exitCode != 0)
     {
+        const QString name = m_operation->process->program() == m_config.pacmanKey ? QStringLiteral("pacman-key")
+                                                                                   : QStringLiteral("pacman");
         m_operation->output.addLine(exitStatus == QProcess::NormalExit
-                                        ? QStringLiteral("pacman exited with code %1").arg(exitCode)
-                                        : QStringLiteral("pacman crashed"));
+                                        ? QStringLiteral("%1 exited with code %2").arg(name).arg(exitCode)
+                                        : QStringLiteral("%1 crashed").arg(name));
+        if (!m_operation->failure.isEmpty())
+        {
+            m_operation->output.addLine(m_operation->failure);
+        }
         finishOperation(false);
         return;
     }
-    const std::function<bool()> onSuccess = m_operation->onSuccess;
-    finishOperation(onSuccess ? onSuccess() : true);
+    const std::function<void()> onSuccess = std::move(m_operation->onSuccess);
+    if (onSuccess)
+    {
+        onSuccess();
+        return;
+    }
+    finishOperation(true);
 }
 
 void HelperService::onPacmanError(QProcess::ProcessError error)
@@ -484,8 +535,12 @@ void HelperService::onPacmanError(QProcess::ProcessError error)
     // Other errors are followed by finished(); FailedToStart is not.
     if (error == QProcess::FailedToStart)
     {
-        m_operation->output.addLine(
-            QStringLiteral("cannot start %1: %2").arg(m_config.pacman, m_operation->process->errorString()));
+        m_operation->output.addLine(QStringLiteral("cannot start %1: %2")
+                                        .arg(m_operation->process->program(), m_operation->process->errorString()));
+        if (!m_operation->failure.isEmpty())
+        {
+            m_operation->output.addLine(m_operation->failure);
+        }
         finishOperation(false);
     }
 }
@@ -549,13 +604,6 @@ bool HelperService::rewritePacmanConf(const QString& repository, bool enabled)
     }
     sendOutput(QStringLiteral("%1 [%2] in %3").arg(enabled ? "Enabled" : "Disabled", repository, path));
     return true;
-}
-
-bool HelperService::isRepositoryEnabled(const QString& repository) const
-{
-    QFile file(m_config.pacmanConf);
-    return file.open(QIODevice::ReadOnly)
-        && PacmanConf::isRepositoryEnabled(QString::fromUtf8(file.readAll()), repository);
 }
 
 QString HelperService::dbPath() const

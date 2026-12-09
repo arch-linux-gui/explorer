@@ -1,6 +1,7 @@
 #ifndef HELPER_SERVICE_H
 #define HELPER_SERVICE_H
 
+#include "chaotic_aur.h"
 #include "helper_config.h"
 #include "output_buffer.h"
 
@@ -95,10 +96,11 @@ public slots:
     // alpm_pkg_load, then pacman -U --noconfirm [--asdeps] -- staged files.
     Q_SCRIPTABLE QString InstallBuilt(const QList<QDBusUnixFileDescriptor>& packageFiles, bool asDeps);
     // multilib, chaotic-aur, alg-repo or alg-settings. Enabling chaotic-aur
-    // needs [alg-repo] enabled (Error.Failed otherwise) and installs its
-    // keyring and mirrorlist first. Never syncs the databases: the client
-    // offers a full -Syu afterwards. pacman.conf is replaced atomically, with
-    // a .bak.
+    // runs Chaotic-AUR's setup first, every time (see chaotic_aur.h):
+    // receive, check and locally sign its key, then install chaotic-keyring
+    // and chaotic-mirrorlist from its CDN; the section is written only if all
+    // of that succeeds. Never syncs the databases: the client offers a full
+    // -Syu afterwards. pacman.conf is replaced atomically, with a .bak.
     Q_SCRIPTABLE QString SetRepositoryEnabled(const QString& repository, bool enabled);
     // SIGINT to the operation's pacman (only the caller that started it).
     Q_SCRIPTABLE void Cancel(const QString& operationId);
@@ -119,15 +121,24 @@ private:
 
     // Creates the current operation for the caller and replies with its id.
     Operation& beginOperation(const QDBusMessage& request);
-    void startPacman(const QStringList& arguments, std::function<bool()> onSuccess = { });
+    void startPacman(const QStringList& arguments);
+    // Runs `program` for the current operation. If it exits with 0,
+    // `onSuccess` runs and must finish the operation or start the next
+    // process; without one the operation succeeds. On failure, `failure`
+    // (if any) is the last output line.
+    void startProcess(const QString& program,
+                      const QStringList& arguments,
+                      std::function<void()> onSuccess = { },
+                      const QString& failure = QString());
+    // Runs the Chaotic-AUR setup steps one after another, then enables
+    // [chaotic-aur]; stops at the first failure.
+    void runChaoticAurSetup(QList<ChaoticAur::Step> steps);
     void onPacmanOutput();
     void onPacmanFinished(int exitCode, QProcess::ExitStatus exitStatus);
     void onPacmanError(QProcess::ProcessError error);
     void onStagingDone(bool asDeps);
     // Reports what it did as output lines.
     [[nodiscard]] bool rewritePacmanConf(const QString& repository, bool enabled);
-    // Whether pacman.conf enables `repository` now; false if it can't be read.
-    [[nodiscard]] bool isRepositoryEnabled(const QString& repository) const;
 
     // Sends an OperationOutput line to the owner and keeps it for the tail.
     void sendOutput(const QString& line);

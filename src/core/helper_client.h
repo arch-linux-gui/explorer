@@ -64,8 +64,10 @@ public:
     RequestId upgrade();
     // pacman -U of packages built by the user, passed as open files.
     RequestId installBuilt(const QList<QDBusUnixFileDescriptor>& packageFiles, bool asDeps = false);
-    // "multilib" or "chaotic-aur". Does not sync the databases: run
-    // upgrade() afterwards to fetch the new repository's package list.
+    // "multilib", "chaotic-aur", "alg-repo" or "alg-settings". Enabling
+    // "chaotic-aur" also sets up its signing key, keyring and mirrorlist (on
+    // every call). Does not sync the databases: run upgrade() afterwards to
+    // fetch the new repository's package list.
     RequestId setRepositoryEnabled(const QString& repository, bool enabled);
     // Asks the helper to interrupt one of our operations. On success
     // cancelAccepted(); the operation still ends with operationFinished().
