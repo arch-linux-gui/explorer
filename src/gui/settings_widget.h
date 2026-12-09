@@ -18,11 +18,12 @@
  * 
  * The optional repositories are multilib, ALG's own [alg-repo] and
  * [alg-settings] (the live ISO ships only core and extra, so installed
- * systems get them only from here) and chaotic-aur. chaotic-aur can be
- * enabled only once [alg-repo] is enabled and its package list has been
- * fetched, because chaotic-keyring and chaotic-mirrorlist come from it.
+ * systems get them only from here) and chaotic-aur. Enabling chaotic-aur
+ * (checkbox or setup button) makes explorer-helper follow Chaotic-AUR's own
+ * setup: receive and locally sign its key, install chaotic-keyring and
+ * chaotic-mirrorlist from Chaotic-AUR, then enable the section.
  *
- * Repository changes, the Chaotic-AUR keyring packages and the stale-lock
+ * Repository changes, removing the Chaotic-AUR packages and the stale-lock
  * removal go through explorer-helper (its own HelperClient), asynchronously;
  * the system upgrade goes through PackageManager. pacman.conf is only read
  * here, to show the current state.
@@ -68,13 +69,6 @@ private:
     [[nodiscard]] const RepositoryOption* repositoryOption(const QString& name) const;
     [[nodiscard]] bool hasRepositoryChanges() const;
     [[nodiscard]] static bool isRepositoryEnabledInPacmanConf(const QString& name);
-    // True once [alg-repo] is enabled in pacman.conf and its sync database
-    // exists, i.e. chaotic-keyring can be installed from it.
-    [[nodiscard]] bool isAlgRepoReady() const;
-    // Enables the chaotic-aur checkbox and the setup button only when
-    // isAlgRepoReady() (or chaotic-aur is already enabled), with a tooltip
-    // that says why not.
-    void updateChaoticAvailability();
     void applySettings();
     void startSystemUpgrade();
     void offerSystemUpgrade();
@@ -110,16 +104,12 @@ private:
     QCheckBox* m_algRepoCheckbox = nullptr;
     QCheckBox* m_algSettingsCheckbox = nullptr;
     QCheckBox* m_chaoticAurCheckbox = nullptr;
-    QString m_chaoticAurToolTip;
     // In display and apply order.
     QList<RepositoryOption> m_repositoryOptions;
-    // <DBPath>/sync/ from pacman.conf.
-    QString m_syncDbDir;
 
     // Chaotic-AUR setup (Qt parent-child managed)
     QGroupBox* m_chaoticAurGroup = nullptr;
     QPushButton* m_setupChaoticButton = nullptr;
-    QString m_setupChaoticToolTip;
     QPushButton* m_removeChaoticButton = nullptr;
 
     // Maintenance settings (Qt parent-child managed)

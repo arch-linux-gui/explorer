@@ -21,7 +21,6 @@ namespace
 {
 
 const QString pacmanConfPath = QStringLiteral("/etc/pacman.conf");
-const QString algRepo = QStringLiteral("alg-repo");
 const QString chaoticAur = QStringLiteral("chaotic-aur");
 
 // /etc/pacman.conf, read unprivileged; empty if it can't be read.
@@ -161,8 +160,7 @@ void SettingsWidget::createRepositorySettings()
     m_extraRepoCheckbox->setToolTip("Extra repository is required and cannot be disabled");
     repoLayout->addWidget(m_extraRepoCheckbox);
 
-    // Optional repositories, in the order they are applied. chaotic-aur
-    // comes last: it needs [alg-repo].
+    // Optional repositories, in the order they are applied.
     m_multilibRepoCheckbox
         = addRepositoryOption(repoLayout,
                               QStringLiteral("multilib"),
@@ -173,12 +171,11 @@ void SettingsWidget::createRepositorySettings()
 
     m_algRepoCheckbox = addRepositoryOption(
         repoLayout,
-        algRepo,
+        QStringLiteral("alg-repo"),
         tr("the ALG Repository [alg-repo]"),
         tr("ALG Repository - Arka Linux GUI apps"),
         tr("Enable [alg-repo], Arka Linux GUI's own repository: ALG apps such as archer (the welcome app), "
            "explorer and the calamares installer, and their updates.\n"
-           "It also provides chaotic-keyring and chaotic-mirrorlist, which Chaotic-AUR needs.\n"
            "This modifies /etc/pacman.conf and requires administrator privileges."));
 
     m_algSettingsCheckbox = addRepositoryOption(
@@ -190,15 +187,15 @@ void SettingsWidget::createRepositorySettings()
            "alg-gnome-settings and alg-xfce-settings packages) and their updates.\n"
            "This modifies /etc/pacman.conf and requires administrator privileges."));
 
-    m_chaoticAurToolTip = tr("Enable chaotic-aur repository for pre-built AUR packages.\n"
-                             "This modifies /etc/pacman.conf and requires administrator privileges.\n"
-                             "chaotic-keyring and chaotic-mirrorlist are installed from the ALG repository "
-                             "first, if needed.");
-    m_chaoticAurCheckbox = addRepositoryOption(repoLayout,
-                                               chaoticAur,
-                                               tr("the chaotic-aur repository"),
-                                               tr("Chaotic-AUR - Pre-built AUR packages"),
-                                               m_chaoticAurToolTip);
+    m_chaoticAurCheckbox = addRepositoryOption(
+        repoLayout,
+        chaoticAur,
+        tr("the chaotic-aur repository"),
+        tr("Chaotic-AUR - Pre-built AUR packages"),
+        tr("Enable the chaotic-aur repository for pre-built AUR packages.\n"
+           "Enabling it first receives and locally signs Chaotic-AUR's signing key and installs chaotic-keyring "
+           "and chaotic-mirrorlist from Chaotic-AUR (an internet connection is needed).\n"
+           "This modifies /etc/pacman.conf and requires administrator privileges."));
 
     // Info label
     auto* infoLabel = new QLabel("Note: Changes to repositories require modifying system configuration files "
@@ -225,12 +222,14 @@ void SettingsWidget::createRepositorySettings()
 
 void SettingsWidget::createChaoticAurSettings()
 {
-    m_chaoticAurGroup = new QGroupBox("Chaotic-AUR Setup", this);
+    m_chaoticAurGroup = new QGroupBox(tr("Chaotic-AUR Setup"), this);
     auto* chaoticLayout = new QVBoxLayout(m_chaoticAurGroup);
 
     // Description
-    auto* descLabel = new QLabel("Chaotic-AUR provides pre-built AUR packages, making installation faster and easier.\n"
-                                 "Setup installs the keyring and mirrorlist packages and enables the repository.",
+    auto* descLabel = new QLabel(tr("Chaotic-AUR provides pre-built AUR packages, making installation faster and "
+                                    "easier.\nSetup follows Chaotic-AUR's own instructions: it receives and locally "
+                                    "signs the repository's signing key, installs its keyring and mirrorlist "
+                                    "packages and enables the repository."),
                                  this);
     descLabel->setWordWrap(true);
     descLabel->setProperty("class", "settings-description");
@@ -239,17 +238,18 @@ void SettingsWidget::createChaoticAurSettings()
     // Setup button section
     auto* setupLayout = new QHBoxLayout();
 
-    auto* setupLabel = new QLabel("Install Chaotic-AUR:", this);
+    auto* setupLabel = new QLabel(tr("Install Chaotic-AUR:"), this);
     setupLabel->setProperty("class", "settings-section-label");
     setupLayout->addWidget(setupLabel);
 
     setupLayout->addStretch();
 
-    m_setupChaoticButton = new QPushButton("Setup Chaotic-AUR", this);
+    m_setupChaoticButton = new QPushButton(tr("Setup Chaotic-AUR"), this);
     m_setupChaoticButton->setMinimumWidth(150);
-    m_setupChaoticToolTip = tr("Install chaotic-keyring and chaotic-mirrorlist and enable the repository.\n"
-                               "This will enable access to pre-built AUR packages.");
-    m_setupChaoticButton->setToolTip(m_setupChaoticToolTip);
+    m_setupChaoticButton->setToolTip(tr("Set up Chaotic-AUR's signing key, install chaotic-keyring and "
+                                        "chaotic-mirrorlist and enable the repository.\n"
+                                        "Run it again to repair a setup whose key is missing, e.g. after a new "
+                                        "pacman keyring."));
     connect(m_setupChaoticButton, &QPushButton::clicked, this, &SettingsWidget::onSetupChaoticClicked);
     setupLayout->addWidget(m_setupChaoticButton);
 
@@ -257,8 +257,9 @@ void SettingsWidget::createChaoticAurSettings()
 
     // Setup info
     auto* setupInfoLabel
-        = new QLabel("This will install chaotic-keyring and chaotic-mirrorlist from the ALG repository and enable "
-                     "[chaotic-aur] in /etc/pacman.conf.",
+        = new QLabel(tr("This will receive and locally sign Chaotic-AUR's key (from keyserver.ubuntu.com), install "
+                        "chaotic-keyring and chaotic-mirrorlist from cdn-mirror.chaotic.cx and enable [chaotic-aur] "
+                        "in /etc/pacman.conf."),
                      this);
     setupInfoLabel->setWordWrap(true);
     setupInfoLabel->setProperty("class", "settings-help-text");
@@ -270,15 +271,15 @@ void SettingsWidget::createChaoticAurSettings()
     // Remove button section
     auto* removeLayout = new QHBoxLayout();
 
-    auto* removeLabel = new QLabel("Remove Chaotic-AUR:", this);
+    auto* removeLabel = new QLabel(tr("Remove Chaotic-AUR:"), this);
     removeLabel->setProperty("class", "settings-section-label");
     removeLayout->addWidget(removeLabel);
 
     removeLayout->addStretch();
 
-    m_removeChaoticButton = new QPushButton("Remove Chaotic-AUR", this);
+    m_removeChaoticButton = new QPushButton(tr("Remove Chaotic-AUR"), this);
     m_removeChaoticButton->setMinimumWidth(150);
-    m_removeChaoticButton->setToolTip("Disable the repository and remove chaotic-keyring and chaotic-mirrorlist.");
+    m_removeChaoticButton->setToolTip(tr("Disable the repository and remove chaotic-keyring and chaotic-mirrorlist."));
     connect(m_removeChaoticButton, &QPushButton::clicked, this, &SettingsWidget::onRemoveChaoticClicked);
     removeLayout->addWidget(m_removeChaoticButton);
 
@@ -286,8 +287,8 @@ void SettingsWidget::createChaoticAurSettings()
 
     // Remove info
     auto* removeInfoLabel
-        = new QLabel("This will disable the Chaotic-AUR repository and remove its keyring and mirrorlist packages. "
-                     "Packages installed from it stay installed.",
+        = new QLabel(tr("This will disable the Chaotic-AUR repository and remove its keyring and mirrorlist packages. "
+                        "Packages installed from it stay installed."),
                      this);
     removeInfoLabel->setWordWrap(true);
     removeInfoLabel->setProperty("class", "settings-help-text");
@@ -443,7 +444,6 @@ bool SettingsWidget::hasRepositoryChanges() const
 void SettingsWidget::loadCurrentSettings()
 {
     const QString contents = readPacmanConf();
-    m_syncDbDir = pacmanDbPath(contents) + QStringLiteral("sync/");
 
     QStringList states;
     for (RepositoryOption& option : m_repositoryOptions)
@@ -453,7 +453,6 @@ void SettingsWidget::loadCurrentSettings()
         option.checkbox->setChecked(option.enabled);
         states << QStringLiteral("%1=%2").arg(option.name, option.enabled ? "enabled" : "disabled");
     }
-    updateChaoticAvailability();
 
     spdlog::info("Loaded settings: {}", states.join(QStringLiteral(", ")).toStdString());
 }
@@ -463,41 +462,8 @@ bool SettingsWidget::isRepositoryEnabledInPacmanConf(const QString& name)
     return PacmanConf::isRepositoryEnabled(readPacmanConf(), name);
 }
 
-bool SettingsWidget::isAlgRepoReady() const
-{
-    const RepositoryOption* option = repositoryOption(algRepo);
-    return option && option->enabled && QFile::exists(m_syncDbDir + algRepo + QStringLiteral(".db"));
-}
-
-void SettingsWidget::updateChaoticAvailability()
-{
-    const bool busy = isHelperBusy();
-    const RepositoryOption* chaotic = repositoryOption(chaoticAur);
-    const bool chaoticEnabled = chaotic && chaotic->enabled;
-    const bool algRepoReady = isAlgRepoReady();
-    const QString needsAlgRepo = tr("Requires the ALG Repository: chaotic-keyring and chaotic-mirrorlist are "
-                                    "installed from it.\nEnable the ALG Repository and upgrade the system (to "
-                                    "fetch its package list) first.");
-
-    // Unticking a ready ALG Repository also withdraws a pending chaotic-aur
-    // enable; disabling an enabled chaotic-aur is always possible.
-    const bool selectable = chaoticEnabled || (algRepoReady && m_algRepoCheckbox->isChecked());
-    if (!selectable && m_chaoticAurCheckbox->isChecked())
-    {
-        const QSignalBlocker blocker(m_chaoticAurCheckbox);
-        m_chaoticAurCheckbox->setChecked(false);
-    }
-    m_chaoticAurCheckbox->setEnabled(!busy && selectable);
-    m_chaoticAurCheckbox->setToolTip(selectable ? m_chaoticAurToolTip : needsAlgRepo);
-
-    const bool canSetUp = chaoticEnabled || algRepoReady;
-    m_setupChaoticButton->setEnabled(!busy && canSetUp);
-    m_setupChaoticButton->setToolTip(canSetUp ? m_setupChaoticToolTip : needsAlgRepo);
-}
-
 void SettingsWidget::onSettingsChanged()
 {
-    updateChaoticAvailability();
     m_applyButton->setEnabled(!isHelperBusy() && hasRepositoryChanges());
     m_statusLabel->hide();
 }
@@ -536,7 +502,9 @@ void SettingsWidget::onApplyClicked()
     if (enablingChaoticAur)
     {
         message += QStringLiteral("\n\n")
-            + tr("chaotic-keyring and chaotic-mirrorlist are installed from the ALG repository first, if needed.");
+            + tr("Chaotic-AUR's signing key is received and locally signed, and chaotic-keyring and "
+                 "chaotic-mirrorlist are installed from Chaotic-AUR, before the repository is enabled. This needs "
+                 "an internet connection.");
     }
     if (enabling)
     {
@@ -713,20 +681,20 @@ void SettingsWidget::onSetupChaoticClicked()
     {
         return;
     }
-    if (isRepositoryEnabledInPacmanConf(chaoticAur))
-    {
-        QMessageBox::information(
-            this, tr("Chaotic-AUR"), tr("The Chaotic-AUR repository is already set up and enabled."));
-        return;
-    }
+    // Run again even when enabled: the key may be missing from a new pacman
+    // keyring (the live ISO creates one on every boot).
+    const bool alreadyEnabled = isRepositoryEnabledInPacmanConf(chaoticAur);
 
     QMessageBox msgBox(this);
     msgBox.setIcon(QMessageBox::Question);
     msgBox.setWindowTitle(tr("Setup Chaotic-AUR"));
-    msgBox.setText(tr("Set up the Chaotic-AUR repository?"));
+    msgBox.setText(alreadyEnabled ? tr("Chaotic-AUR is already enabled. Run its setup again?")
+                                  : tr("Set up the Chaotic-AUR repository?"));
     msgBox.setInformativeText(tr("This will:\n"
-                                 "1. Install chaotic-keyring and chaotic-mirrorlist from the ALG repository\n"
-                                 "2. Enable the [chaotic-aur] repository in /etc/pacman.conf\n\n"
+                                 "1. Receive Chaotic-AUR's signing key from keyserver.ubuntu.com and locally sign "
+                                 "it in the pacman keyring\n"
+                                 "2. Install chaotic-keyring and chaotic-mirrorlist from cdn-mirror.chaotic.cx\n"
+                                 "3. Enable the [chaotic-aur] repository in /etc/pacman.conf\n\n"
                                  "This requires an internet connection and administrator authentication."));
     msgBox.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
     msgBox.setDefaultButton(QMessageBox::Yes);
@@ -848,14 +816,13 @@ void SettingsWidget::finishHelperSteps(bool success, const QString& message)
 void SettingsWidget::updateHelperButtons()
 {
     const bool busy = isHelperBusy();
+    m_setupChaoticButton->setEnabled(!busy);
     m_removeChaoticButton->setEnabled(!busy);
     m_removeLockButton->setEnabled(!busy);
     for (const RepositoryOption& option : std::as_const(m_repositoryOptions))
     {
         option.checkbox->setEnabled(!busy);
     }
-    // The chaotic-aur checkbox and the setup button also depend on [alg-repo].
-    updateChaoticAvailability();
     m_applyButton->setEnabled(!busy && hasRepositoryChanges());
 }
 
@@ -965,10 +932,8 @@ void SettingsWidget::onSystemUpgradeCompleted(bool success, const QString& messa
     m_systemUpgradeRunning = false;
     m_syncReposButton->setEnabled(true);
 
-    // Pick up the new sync databases; [alg-repo]'s may now exist, which
-    // makes chaotic-aur available.
+    // Pick up the new sync databases.
     AlpmWrapper::instance().refreshDatabases();
-    updateChaoticAvailability();
 
     if (success)
     {
