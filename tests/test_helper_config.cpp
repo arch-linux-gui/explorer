@@ -9,6 +9,7 @@ QProcessEnvironment testEnvironment()
 {
     QProcessEnvironment env;
     env.insert("EXPLORER_HELPER_PACMAN", "/tmp/x/fake-pacman");
+    env.insert("EXPLORER_HELPER_PACMAN_KEY", "/tmp/x/fake-pacman-key");
     env.insert("EXPLORER_HELPER_PACMAN_CONF", "/tmp/x/pacman.conf");
     env.insert("EXPLORER_HELPER_DBPATH", "/tmp/x/db");
     env.insert("EXPLORER_HELPER_STAGING_DIR", "/tmp/x/staging");
@@ -28,6 +29,7 @@ TEST_CASE("resolveHelperConfig ignores test overrides without --session-bus", "[
         const HelperConfig defaults;
         REQUIRE_FALSE(result.config.sessionBus);
         REQUIRE(result.config.pacman == "/usr/bin/pacman");
+        REQUIRE(result.config.pacmanKey == "/usr/bin/pacman-key");
         REQUIRE(result.config.pacmanConf == "/etc/pacman.conf");
         REQUIRE(result.config.dbPath.isEmpty());
         REQUIRE(result.config.stagingDir == "/var/cache/explorer-helper");
@@ -42,6 +44,7 @@ TEST_CASE("resolveHelperConfig honours overrides with --session-bus", "[helper_c
     REQUIRE(result.ok);
     REQUIRE(result.config.sessionBus);
     REQUIRE(result.config.pacman == "/tmp/x/fake-pacman");
+    REQUIRE(result.config.pacmanKey == "/tmp/x/fake-pacman-key");
     REQUIRE(result.config.pacmanConf == "/tmp/x/pacman.conf");
     REQUIRE(result.config.dbPath == "/tmp/x/db");
     REQUIRE(result.config.stagingDir == "/tmp/x/staging");

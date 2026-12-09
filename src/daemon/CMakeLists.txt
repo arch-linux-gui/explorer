@@ -8,6 +8,8 @@ set(EXPLORER_HELPER_PATH "${CMAKE_INSTALL_FULL_LIBEXECDIR}/explorer/explorer-hel
 
 # Logic that needs neither D-Bus nor root, shared with the unit tests.
 add_library(helper_core STATIC
+    chaotic_aur.cpp
+    chaotic_aur.h
     helper_commands.cpp
     helper_commands.h
     helper_config.cpp

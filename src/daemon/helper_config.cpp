@@ -55,6 +55,7 @@ resolveHelperConfig(const QStringList& arguments, const QProcessEnvironment& env
 
     HelperConfig& config = result.config;
     if (!applyPath(environment, "EXPLORER_HELPER_PACMAN", config.pacman, result.error)
+        || !applyPath(environment, "EXPLORER_HELPER_PACMAN_KEY", config.pacmanKey, result.error)
         || !applyPath(environment, "EXPLORER_HELPER_PACMAN_CONF", config.pacmanConf, result.error)
         || !applyPath(environment, "EXPLORER_HELPER_DBPATH", config.dbPath, result.error)
         || !applyPath(environment, "EXPLORER_HELPER_STAGING_DIR", config.stagingDir, result.error)

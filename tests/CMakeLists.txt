@@ -41,6 +41,7 @@ catch_discover_tests(explorer_tests)
 
 # explorer-helper's D-Bus-free logic (src/daemon/helper_core).
 add_executable(explorer_helper_tests
+    test_chaotic_aur.cpp
     test_helper_commands.cpp
     test_helper_config.cpp
     test_output_buffer.cpp
