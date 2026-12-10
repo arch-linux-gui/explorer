@@ -5,6 +5,7 @@
 #include "../core/safe_link.h"
 #include "../utils/logging.h"
 #include "action_gate.h"
+#include "failure_explanation.h"
 #include "partial_upgrade_prompt.h"
 #include "plain_text_log.h"
 #include "progress_view.h"
@@ -421,6 +422,9 @@ void PackageDetailsDialog::setupUi()
     connect(m_toggleLogButton, &QPushButton::clicked, this, &PackageDetailsDialog::toggleLogViewer);
     progressLayout->addWidget(m_toggleLogButton, 0, Qt::AlignCenter);
 
+    m_failureExplanation = new FailureExplanation(this);
+    dialogLayout->addWidget(m_failureExplanation, 0);
+
     m_progressWidget->hide();
     dialogLayout->addWidget(m_progressWidget, 0);
 
@@ -672,6 +676,7 @@ void PackageDetailsDialog::toggleLogViewer()
 
 void PackageDetailsDialog::onOperationStarted(const QString& message)
 {
+    m_failureExplanation->reset();
     showProgress(message);
     m_cancelAurButton->setEnabled(true);
     m_cancelAurButton->setVisible(PackageManager::instance().isAurOperationRunning());
@@ -683,6 +688,7 @@ void PackageDetailsDialog::onOperationOutput(const QString& output)
     {
         return;
     }
+    m_failureExplanation->addOutput(output);
 
     // Add to log viewer
     appendPlainText(m_logViewer, output.trimmed());
@@ -739,6 +745,15 @@ void PackageDetailsDialog::onOperationCompleted(bool success, const QString& mes
     if (success)
     {
         QMessageBox::information(this, "Success", message);
+    }
+    else if (m_failureExplanation->showFailure(message))
+    {
+        // The explanation replaces the message box; the log keeps the details.
+        appendPlainText(m_logViewer, message);
+        if (!m_logVisible)
+        {
+            toggleLogViewer();
+        }
     }
     else
     {

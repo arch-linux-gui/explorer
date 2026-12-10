@@ -5,6 +5,7 @@
 #include "../core/partial_upgrade.h"
 #include "../utils/logging.h"
 #include "action_gate.h"
+#include "failure_explanation.h"
 #include "partial_upgrade_prompt.h"
 #include "plain_text_log.h"
 #include "progress_view.h"
@@ -230,6 +231,8 @@ void UpdatesWidget::setupUi()
     progressLayout->addWidget(m_toggleLogButton, 0, Qt::AlignCenter);
 
     m_progressWidget->hide();
+    m_failureExplanation = new FailureExplanation(this);
+    mainLayout->addWidget(m_failureExplanation, 0);
     mainLayout->addWidget(m_progressWidget, 0);
 
     // Log viewer section (hidden by default)
@@ -533,6 +536,7 @@ void UpdatesWidget::toggleLogViewer()
 
 void UpdatesWidget::onOperationStarted(const QString& message)
 {
+    m_failureExplanation->reset();
     showProgress(message);
     m_updateAllButton->setEnabled(false);
     m_checkButton->setEnabled(false);
@@ -554,6 +558,7 @@ void UpdatesWidget::onOperationStarted(const QString& message)
 
 void UpdatesWidget::onOperationOutput(const QString& output)
 {
+    m_failureExplanation->addOutput(output);
     appendPlainText(m_logViewer, output);
 
     // Auto-scroll to bottom
@@ -589,6 +594,10 @@ void UpdatesWidget::onOperationCompleted(bool success, const QString& message)
     if (!success && !m_logVisible)
     {
         toggleLogViewer();
+    }
+    if (!success)
+    {
+        m_failureExplanation->showFailure(message);
     }
 
     m_updateAllButton->setEnabled(!m_updates.isEmpty());

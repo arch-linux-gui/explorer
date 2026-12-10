@@ -17,6 +17,7 @@
 #include <QWidget>
 
 class AurHelper;
+class FailureExplanation;
 class UpdateItem;
 
 /**
@@ -84,6 +85,8 @@ private:
     QWidget* m_logWidget = nullptr;
     QTextEdit* m_logViewer = nullptr;
     bool m_logVisible = false;
+    // Why the last operation failed, above the log.
+    FailureExplanation* m_failureExplanation = nullptr;
     // What the progress label and bar show.
     ProgressTracker m_progress;
 

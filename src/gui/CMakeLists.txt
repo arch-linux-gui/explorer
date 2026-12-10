@@ -24,6 +24,8 @@ add_library(gui STATIC
     package_details_dialog.h
     package_details_launcher.cpp
     package_details_launcher.h
+    failure_explanation.cpp
+    failure_explanation.h
     package_grid.cpp
     package_grid.h
     partial_upgrade_prompt.cpp

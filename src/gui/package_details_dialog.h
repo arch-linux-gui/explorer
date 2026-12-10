@@ -19,6 +19,8 @@
  * Memory Management:
  * - All Qt widget members use Qt parent-child ownership (raw pointers are non-owning)
  */
+class FailureExplanation;
+
 class PackageDetailsDialog : public QDialog
 {
     Q_OBJECT
@@ -76,6 +78,8 @@ private:
     QPushButton* m_toggleLogButton = nullptr;
     QWidget* m_logWidget = nullptr;
     bool m_logVisible = false;
+    // Why the last operation failed, above the log.
+    FailureExplanation* m_failureExplanation = nullptr;
 
     // Pending-update check for the partial-upgrade guardrail.
     QFutureWatcher<QVector<UpdateInfo>>* m_updatesWatcher = nullptr;
