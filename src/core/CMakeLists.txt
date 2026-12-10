@@ -31,6 +31,8 @@ add_library(core STATIC
     operation_outcome.h
     operation_failure.cpp
     operation_failure.h
+    operation_log.cpp
+    operation_log.h
     operation_progress.cpp
     operation_progress.h
     output_tail.cpp

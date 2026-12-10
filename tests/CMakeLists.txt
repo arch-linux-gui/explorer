@@ -12,6 +12,7 @@ add_executable(explorer_tests
     test_aur_helper.cpp
     test_aur_rpc.cpp
     test_helper_client.cpp
+    test_operation_log.cpp
     test_operation_outcome.cpp
     test_operation_progress.cpp
     test_output_tail.cpp
