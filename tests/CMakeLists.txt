@@ -9,6 +9,7 @@ add_executable(explorer_tests
     test_aur_client.cpp
     test_aur_dependency_plan.cpp
     test_aur_pipeline_backend.cpp
+    test_aur_progress.cpp
     test_aur_helper.cpp
     test_aur_rpc.cpp
     test_helper_client.cpp

@@ -10,6 +10,8 @@ add_library(core STATIC
     aur_pipeline_backend.h
     aur_dependency_plan.cpp
     aur_dependency_plan.h
+    aur_progress.cpp
+    aur_progress.h
     aur_build_job.cpp
     aur_build_job.h
     alpm_wrapper.cpp
