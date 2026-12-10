@@ -59,6 +59,14 @@ public:
                           PackageCommands::RemoveMode mode = PackageCommands::RemoveMode::Normal);
     void updatePackage(const QString& packageName, const QString& repository = QString());
     void updateAllPackages(UpgradeScope scope = UpgradeScope::IncludingAur);
+    // Updates archlinux-keyring, then the whole system (repositories only),
+    // in one helper operation: the fix for signature errors. The GUI asks
+    // the user first.
+    void refreshKeyring();
+    // Asks whoever offers the keyring setup (pacman-key --init/--populate)
+    // to run it: emits keyringSetupRequested(). False if nothing is
+    // connected to that signal, so the caller can explain the manual way.
+    [[nodiscard]] bool requestKeyringSetup();
     void cancelRunningOperation();
     [[nodiscard]] bool isOperationRunning() const;
     // True while the running operation is the AUR backend's (a build can
@@ -78,6 +86,9 @@ signals:
     void operationProgress(const OperationProgress& progress);
     void operationCompleted(bool success, const QString& message);
     void operationError(const QString& error);
+    // From requestKeyringSetup(), e.g. the "Set up keys" button of a failed
+    // operation's explanation; the launch checks' keyring setup handles it.
+    void keyringSetupRequested();
 
 private:
     enum class Running

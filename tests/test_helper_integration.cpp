@@ -1221,6 +1221,19 @@ TEST_CASE("HelperClient: install, remove and upgrade report output and results",
     REQUIRE(failed.message.contains("exited with code 1"));
 }
 
+TEST_CASE("HelperClient: refreshKeyring is one operation of two pacman runs", "[integration][helper_client]")
+{
+    HelperFixture f;
+    HelperClient client(f.client->connection());
+    ClientEvents events(client);
+
+    const QString id = events.waitStarted(client.refreshKeyring());
+    REQUIRE(events.waitFinished(id).success);
+    REQUIRE(events.lines(id).size() == 4);
+    REQUIRE(f.pacmanCalls().size() == 2);
+    REQUIRE_FALSE(client.hasActiveOperation());
+}
+
 TEST_CASE("HelperClient: refusals arrive as requestFailed with a clear error", "[integration][helper_client]")
 {
     HelperFixture f;
@@ -1468,6 +1481,32 @@ TEST_CASE("PackageManager installs, removes and upgrades through the helper", "[
     REQUIRE(failed.completed.first().second.startsWith("Operation failed."));
     REQUIRE(failed.completed.first().second.contains("pacman exited with code 1"));
     REQUIRE(f.pacmanCalls().last() == QStringList { "-Rs", "--noconfirm", "--", "vlc" });
+}
+
+TEST_CASE("PackageManager refreshes the keyring and asks for the keyring setup", "[integration][package_manager]")
+{
+    HelperFixture f;
+    PackageManager& manager = PackageManager::instance();
+    manager.setAurBackend(nullptr);
+
+    {
+        ManagerEvents events;
+        manager.refreshKeyring();
+        REQUIRE(events.waitDone());
+        REQUIRE(events.started == QStringList { "Updating the signing keys and the system..." });
+        REQUIRE(events.completed.first().first);
+    }
+    REQUIRE(
+        f.pacmanCalls()
+        == QList<QStringList> { { "-Sy", "--needed", "--noconfirm", "archlinux-keyring" }, { "-Su", "--noconfirm" } });
+
+    // Nobody offers the setup yet: the caller is told so.
+    REQUIRE_FALSE(manager.requestKeyringSetup());
+    int requests = 0;
+    QObject context;
+    QObject::connect(&manager, &PackageManager::keyringSetupRequested, &context, [&requests]() { ++requests; });
+    REQUIRE(manager.requestKeyringSetup());
+    REQUIRE(requests == 1);
 }
 
 TEST_CASE("PackageManager reports pacman's progress bars as progress, not as output", "[integration][package_manager]")

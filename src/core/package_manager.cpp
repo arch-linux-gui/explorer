@@ -4,6 +4,8 @@
 #include "aur_backend.h"
 #include "operation_outcome.h"
 
+#include <QMetaMethod>
+
 PackageManager& PackageManager::instance()
 {
     static PackageManager instance;
@@ -166,6 +168,28 @@ void PackageManager::updateAllPackages(UpgradeScope scope)
     }
     emit operationStarted(tr("Upgrading the system..."));
     startHelperOperation(m_helper->upgrade(), QStringLiteral("pacman -Syu --noconfirm"));
+}
+
+void PackageManager::refreshKeyring()
+{
+    if (!checkCanStart(QString()))
+    {
+        return;
+    }
+    spdlog::info("Refreshing archlinux-keyring, then upgrading the system");
+    emit operationStarted(tr("Updating the signing keys and the system..."));
+    startHelperOperation(m_helper->refreshKeyring(),
+                         QStringLiteral("pacman -Sy --needed --noconfirm archlinux-keyring && pacman -Su --noconfirm"));
+}
+
+bool PackageManager::requestKeyringSetup()
+{
+    if (!isSignalConnected(QMetaMethod::fromSignal(&PackageManager::keyringSetupRequested)))
+    {
+        return false;
+    }
+    emit keyringSetupRequested();
+    return true;
 }
 
 void PackageManager::startHelperOperation(HelperClient::RequestId request, const QString& description)
