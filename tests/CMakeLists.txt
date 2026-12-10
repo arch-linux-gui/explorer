@@ -23,6 +23,7 @@ add_executable(explorer_tests
     test_result_view.cpp
     test_safe_link.cpp
     test_srcinfo.cpp
+    test_systemd_unit.cpp
     test_transaction_preview.cpp
 )
 

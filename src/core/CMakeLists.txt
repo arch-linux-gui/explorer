@@ -53,6 +53,8 @@ add_library(core STATIC
     safe_link.h
     srcinfo.cpp
     srcinfo.h
+    systemd_unit.cpp
+    systemd_unit.h
     transaction_preview.cpp
     transaction_preview.h
 )
