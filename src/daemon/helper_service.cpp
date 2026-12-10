@@ -7,13 +7,16 @@
 #include "helper_commands.h"
 #include "polkit_authority.h"
 #include "proc_scan.h"
+#include "pseudo_terminal.h"
 #include "staging.h"
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
+#include <QSocketNotifier>
 #include <QUuid>
 #include <QtConcurrent/QtConcurrentRun>
 
@@ -52,6 +55,14 @@ struct HelperService::Operation
     QPointer<QFutureWatcher<Staging::Result>> staging;
     QList<QDBusUnixFileDescriptor> packageFiles;  // kept open while staging
     QString stagingDirectory;
+    // pacman's output, while it runs on a pseudo-terminal.
+    std::unique_ptr<PseudoTerminal> terminal;
+    QPointer<QSocketNotifier> terminalNotifier;
+    PacmanOutput pacmanOutput;
+    // For the timings in the log: since beginOperation().
+    QElapsedTimer elapsed;
+    bool sawOutput = false;
+    OperationProgress::Phase loggedPhase = OperationProgress::Phase::Preparing;
 };
 
 HelperService::HelperService(const HelperConfig& config, const QDBusConnection& bus, QObject* parent)
@@ -368,6 +379,7 @@ HelperService::Operation& HelperService::beginOperation(const QDBusMessage& requ
     m_operation = std::make_unique<Operation>();
     m_operation->id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     m_operation->owner = request.service();
+    m_operation->elapsed.start();
     spdlog::info("operation {} ({}) for {}",
                  m_operation->id.toStdString(),
                  request.member().toStdString(),
@@ -396,12 +408,57 @@ void HelperService::startProcess(const QString& program,
     {
         m_operation->process->deleteLater();  // a finished earlier step
     }
+    // An earlier step's terminal: stop watching it before closing it.
+    if (m_operation->terminalNotifier)
+    {
+        m_operation->terminalNotifier->setEnabled(false);
+        m_operation->terminalNotifier->deleteLater();
+    }
+    m_operation->terminal.reset();
+    m_operation->pacmanOutput = PacmanOutput();
+
     auto* process = new QProcess(this);
     process->setProgram(program);
     process->setArguments(arguments);
     process->setProcessChannelMode(QProcess::MergedChannels);
     process->setStandardInputFile(QProcess::nullDevice());
     m_operation->process = process;
+
+    // pacman on a terminal: progress bars, and output as it happens.
+    // pacman-key's short output is read from a pipe as before.
+    if (program == m_config.pacman)
+    {
+        auto terminal = std::make_unique<PseudoTerminal>();
+        QString error;
+        if (terminal->open(error))
+        {
+            terminal->attach(*process);
+            // The parser reads pacman's English messages; UTF-8 for the rest.
+            QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+            environment.insert(QStringLiteral("LC_ALL"), QStringLiteral("C.UTF-8"));
+            environment.remove(QStringLiteral("LANGUAGE"));
+            environment.remove(QStringLiteral("COLUMNS"));
+            process->setProcessEnvironment(environment);
+
+            auto* notifier = new QSocketNotifier(terminal->masterFd(), QSocketNotifier::Read, this);
+            connect(notifier,
+                    &QSocketNotifier::activated,
+                    this,
+                    [this, notifier]()
+                    {
+                        if (m_operation && m_operation->terminalNotifier == notifier)
+                        {
+                            onTerminalOutput();
+                        }
+                    });
+            m_operation->terminal = std::move(terminal);
+            m_operation->terminalNotifier = notifier;
+        }
+        else
+        {
+            spdlog::warn("{}; reading pacman's output from a pipe, without progress", error.toStdString());
+        }
+    }
     m_operation->onSuccess = std::move(onSuccess);
     m_operation->failure = failure;
     m_operation->processOutput.clear();
@@ -448,8 +505,18 @@ void HelperService::startProcess(const QString& program,
                 }
             });
 
-    spdlog::info("running {} {}", program.toStdString(), arguments.join(' ').toStdString());
+    spdlog::info("running {} {} ({} ms into operation {})",
+                 program.toStdString(),
+                 arguments.join(' ').toStdString(),
+                 m_operation->elapsed.elapsed(),
+                 m_operation->id.toStdString());
     process->start();
+    if (m_operation->terminal)
+    {
+        // The child has its copies (or failed to start); keeping ours would
+        // keep the terminal open after pacman exits.
+        m_operation->terminal->closeSlave();
+    }
 }
 
 void HelperService::runChaoticAurSetup(QList<ChaoticAur::Step> steps)
@@ -492,8 +559,64 @@ void HelperService::onPacmanOutput()
     }
 }
 
+void HelperService::onTerminalOutput()
+{
+    PseudoTerminal& terminal = *m_operation->terminal;
+    const QByteArray data = terminal.readAvailable();
+    if (!data.isEmpty() && !m_operation->sawOutput)
+    {
+        m_operation->sawOutput = true;
+        spdlog::info("first output after {} ms", m_operation->elapsed.elapsed());
+    }
+    handleTerminalUpdate(m_operation->pacmanOutput.feed(data));
+    if (terminal.atEnd() && m_operation->terminalNotifier)
+    {
+        // Readable for good (EIO) once pacman is gone.
+        m_operation->terminalNotifier->setEnabled(false);
+    }
+}
+
+void HelperService::handleTerminalUpdate(const PacmanOutput::Update& update)
+{
+    for (const QString& line : update.lines)
+    {
+        sendOutput(line);
+    }
+    m_operation->processOutput << update.lines;
+    if (m_operation->processOutput.size() > OutputBuffer::defaultTailLines)
+    {
+        m_operation->processOutput.remove(0, m_operation->processOutput.size() - OutputBuffer::defaultTailLines);
+    }
+    if (!update.progressChanged)
+    {
+        return;
+    }
+    const OperationProgress& progress = m_operation->pacmanOutput.progress();
+    if (progress.phase != m_operation->loggedPhase)
+    {
+        m_operation->loggedPhase = progress.phase;
+        spdlog::info("phase {} at {}% after {} ms",
+                     OperationProgressText::phaseName(progress.phase).toStdString(),
+                     progress.percent,
+                     m_operation->elapsed.elapsed());
+    }
+    sendProgressSignal(progress);
+}
+
 void HelperService::onPacmanFinished(int exitCode, QProcess::ExitStatus exitStatus)
 {
+    spdlog::info(
+        "{} exited after {} ms", m_operation->process->program().toStdString(), m_operation->elapsed.elapsed());
+    if (m_operation->terminal)
+    {
+        // What pacman wrote before it exited is still in the terminal.
+        onTerminalOutput();
+        handleTerminalUpdate(m_operation->pacmanOutput.finish());
+        if (m_operation->terminalNotifier)
+        {
+            m_operation->terminalNotifier->setEnabled(false);
+        }
+    }
     onPacmanOutput();
     for (const QString& line : m_operation->output.finish())
     {
@@ -638,10 +761,24 @@ void HelperService::sendOutputSignal(const QString& line)
     m_bus.send(signal);
 }
 
+void HelperService::sendProgressSignal(const OperationProgress& progress)
+{
+    QDBusMessage signal = QDBusMessage::createTargetedSignal(m_operation->owner,
+                                                             QString::fromLatin1(HelperDBus::objectPath),
+                                                             QString::fromLatin1(HelperDBus::interfaceName),
+                                                             QStringLiteral("OperationProgress"));
+    signal << m_operation->id << OperationProgressText::phaseName(progress.phase) << progress.percent
+           << progress.current << progress.total << progress.item;
+    m_bus.send(signal);
+}
+
 void HelperService::finishOperation(bool success, const QString& message)
 {
     const QString text = !message.isEmpty() ? message : success ? QString() : m_operation->output.tail();
-    spdlog::info("operation {} finished: {}", m_operation->id.toStdString(), success ? "success" : "failure");
+    spdlog::info("operation {} finished after {} ms: {}",
+                 m_operation->id.toStdString(),
+                 m_operation->elapsed.elapsed(),
+                 success ? "success" : "failure");
 
     QDBusMessage signal = QDBusMessage::createTargetedSignal(m_operation->owner,
                                                              QString::fromLatin1(HelperDBus::objectPath),
@@ -653,6 +790,12 @@ void HelperService::finishOperation(bool success, const QString& message)
     if (m_operation->process)
     {
         m_operation->process->deleteLater();
+    }
+    if (m_operation->terminalNotifier)
+    {
+        // Before the terminal is closed with the operation.
+        m_operation->terminalNotifier->setEnabled(false);
+        m_operation->terminalNotifier->deleteLater();
     }
     Staging::removeDirectory(m_operation->stagingDirectory);
     m_operation.reset();

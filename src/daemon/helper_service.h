@@ -4,6 +4,7 @@
 #include "chaotic_aur.h"
 #include "helper_config.h"
 #include "output_buffer.h"
+#include "pacman_output.h"
 
 #include <QDBusConnection>
 #include <QDBusContext>
@@ -27,6 +28,15 @@ class PolkitAuthority;
 // start an operation reply with its id at once; pacman's output and the
 // result follow as OperationOutput/OperationFinished signals sent only to the
 // caller that started it. One operation at a time; others get Error.Busy.
+//
+// pacman runs on a pseudo-terminal (see pseudo_terminal.h) in the C.UTF-8
+// locale; OperationOutput carries its text without the progress bars, and
+// OperationProgress (added in 0.5; clients that don't know it ignore it)
+// what the bars said: the phase (core/operation_progress.h names them, e.g.
+// "download", "install", "hooks"), the overall percentage (-1 while unknown;
+// it never decreases and stays below 100 until OperationFinished), item
+// `current` of `total` in the phase, and the item's name. It is sent when
+// any of these changes. pacman-key's output is passed on line by line.
 //
 // Errors: org.arkalinuxgui.Explorer1.Error.{NotAuthorized, InvalidArgument,
 // Busy, Failed} (see core/helper_dbus.h).
@@ -70,6 +80,14 @@ class HelperService : public QObject, protected QDBusContext
                 "    <signal name=\"OperationOutput\">\n"
                 "      <arg name=\"operationId\" type=\"s\"/>\n"
                 "      <arg name=\"line\" type=\"s\"/>\n"
+                "    </signal>\n"
+                "    <signal name=\"OperationProgress\">\n"
+                "      <arg name=\"operationId\" type=\"s\"/>\n"
+                "      <arg name=\"phase\" type=\"s\"/>\n"
+                "      <arg name=\"percent\" type=\"i\"/>\n"
+                "      <arg name=\"current\" type=\"i\"/>\n"
+                "      <arg name=\"total\" type=\"i\"/>\n"
+                "      <arg name=\"item\" type=\"s\"/>\n"
                 "    </signal>\n"
                 "    <signal name=\"OperationFinished\">\n"
                 "      <arg name=\"operationId\" type=\"s\"/>\n"
@@ -134,6 +152,8 @@ private:
     // [chaotic-aur]; stops at the first failure.
     void runChaoticAurSetup(QList<ChaoticAur::Step> steps);
     void onPacmanOutput();
+    void onTerminalOutput();
+    void handleTerminalUpdate(const PacmanOutput::Update& update);
     void onPacmanFinished(int exitCode, QProcess::ExitStatus exitStatus);
     void onPacmanError(QProcess::ProcessError error);
     void onStagingDone(bool asDeps);
@@ -144,6 +164,7 @@ private:
     void sendOutput(const QString& line);
     // Sends a line the output buffer already holds.
     void sendOutputSignal(const QString& line);
+    void sendProgressSignal(const OperationProgress& progress);
     void finishOperation(bool success, const QString& message = QString());
     void updateIdleTimer();
     [[nodiscard]] QString dbPath() const;
