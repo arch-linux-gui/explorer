@@ -59,7 +59,7 @@ public:
     explicit HelperClient(const QDBusConnection& connection, QObject* parent = nullptr);
     ~HelperClient() override = default;
 
-    // pacman -S [--asdeps] -- names
+    // pacman -S --needed [--asdeps] -- names
     RequestId install(const QStringList& names, bool asDeps = false);
     // pacman -Rs -- names, or -Rdd when force is set.
     RequestId remove(const QStringList& names, bool force = false);
@@ -68,6 +68,8 @@ public:
     // pacman -Sy --needed archlinux-keyring, then pacman -Su if that
     // succeeded: one operation, the fix for an outdated keyring.
     RequestId refreshKeyring();
+    // pacman -Syu --needed -- names, one transaction (helper 0.5 or later).
+    RequestId upgradeAndInstall(const QStringList& names);
     // pacman -U of packages built by the user, passed as open files.
     RequestId installBuilt(const QList<QDBusUnixFileDescriptor>& packageFiles, bool asDeps = false);
     // "multilib", "chaotic-aur", "alg-repo" or "alg-settings". Enabling

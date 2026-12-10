@@ -14,9 +14,14 @@ namespace HelperCommands
 // PackageCommands::isValidPackageName.
 [[nodiscard]] bool validatePackageNames(const QStringList& names, QString& error);
 
+// -S --needed: a target that is installed and up to date is left alone
+// (and not re-marked as a dependency by --asdeps).
 [[nodiscard]] QStringList install(const QStringList& names, bool asDeps);
 [[nodiscard]] QStringList remove(const QStringList& names, bool force);
 [[nodiscard]] QStringList upgrade();
+// -Syu --needed -- names: one transaction that brings the system up to date
+// and installs the targets from the new databases.
+[[nodiscard]] QStringList upgradeAndInstall(const QStringList& names);
 [[nodiscard]] QStringList installFiles(const QStringList& files, bool asDeps);
 
 // Repositories SetRepositoryEnabled accepts, and the lines written below the

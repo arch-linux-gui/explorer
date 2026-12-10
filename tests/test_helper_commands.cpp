@@ -4,12 +4,15 @@
 
 TEST_CASE("HelperCommands builds pacman argv with -- before targets", "[helper_commands]")
 {
-    REQUIRE(HelperCommands::install({ "firefox" }, false) == QStringList { "-S", "--noconfirm", "--", "firefox" });
+    REQUIRE(HelperCommands::install({ "firefox" }, false)
+            == QStringList { "-S", "--noconfirm", "--needed", "--", "firefox" });
     REQUIRE(HelperCommands::install({ "a", "b" }, true)
-            == QStringList { "-S", "--noconfirm", "--asdeps", "--", "a", "b" });
+            == QStringList { "-S", "--noconfirm", "--needed", "--asdeps", "--", "a", "b" });
     REQUIRE(HelperCommands::remove({ "vlc" }, false) == QStringList { "-Rs", "--noconfirm", "--", "vlc" });
     REQUIRE(HelperCommands::remove({ "vlc" }, true) == QStringList { "-Rdd", "--noconfirm", "--", "vlc" });
     REQUIRE(HelperCommands::upgrade() == QStringList { "-Syu", "--noconfirm" });
+    REQUIRE(HelperCommands::upgradeAndInstall({ "firefox" })
+            == QStringList { "-Syu", "--noconfirm", "--needed", "--", "firefox" });
     REQUIRE(HelperCommands::installFiles({ "/s/package-1.pkg.tar" }, true)
             == QStringList { "-U", "--noconfirm", "--asdeps", "--", "/s/package-1.pkg.tar" });
 }

@@ -26,7 +26,7 @@ bool validatePackageNames(const QStringList& names, QString& error)
 
 QStringList install(const QStringList& names, bool asDeps)
 {
-    QStringList args { QStringLiteral("-S"), QStringLiteral("--noconfirm") };
+    QStringList args { QStringLiteral("-S"), QStringLiteral("--noconfirm"), QStringLiteral("--needed") };
     if (asDeps)
     {
         args << QStringLiteral("--asdeps");
@@ -45,6 +45,14 @@ QStringList remove(const QStringList& names, bool force)
 QStringList upgrade()
 {
     return { QStringLiteral("-Syu"), QStringLiteral("--noconfirm") };
+}
+
+QStringList upgradeAndInstall(const QStringList& names)
+{
+    return QStringList {
+        QStringLiteral("-Syu"), QStringLiteral("--noconfirm"), QStringLiteral("--needed"), QStringLiteral("--")
+    }
+    + names;
 }
 
 QStringList installFiles(const QStringList& files, bool asDeps)

@@ -200,6 +200,32 @@ QString HelperService::RefreshKeyring()
     return { };
 }
 
+QString HelperService::UpgradeAndInstall(const QStringList& names)
+{
+    QString error;
+    if (!HelperCommands::validatePackageNames(names, error))
+    {
+        sendErrorReply(QString::fromLatin1(HelperDBus::errorInvalidArgument), error);
+        return { };
+    }
+    if (m_operation)
+    {
+        sendErrorReply(QString::fromLatin1(HelperDBus::errorBusy), busyText());
+        return { };
+    }
+    authorizeThen(HelperDBus::actionManagePackages,
+                  [this, names](const QDBusMessage& request)
+                  {
+                      if (rejectIfBusy(request))
+                      {
+                          return;
+                      }
+                      beginOperation(request);
+                      startPacman(HelperCommands::upgradeAndInstall(names));
+                  });
+    return { };
+}
+
 QString HelperService::InstallBuilt(const QList<QDBusUnixFileDescriptor>& packageFiles, bool asDeps)
 {
     if (packageFiles.isEmpty() || packageFiles.size() > maxPackageFiles)

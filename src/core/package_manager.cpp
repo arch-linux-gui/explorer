@@ -96,7 +96,8 @@ void PackageManager::installPackage(const QString& packageName, const QString& r
     }
     emit operationStarted(tr("Installing %1...").arg(packageName));
     // Official repositories and chaotic-aur: pacman through the helper.
-    startHelperOperation(m_helper->install({ packageName }), QStringLiteral("pacman -S --noconfirm -- ") + packageName);
+    startHelperOperation(m_helper->install({ packageName }),
+                         QStringLiteral("pacman -S --noconfirm --needed -- ") + packageName);
 }
 
 void PackageManager::uninstallPackage(const QString& packageName,
@@ -146,7 +147,8 @@ void PackageManager::updatePackage(const QString& packageName, const QString& re
         return;
     }
     emit operationStarted(tr("Updating %1...").arg(packageName));
-    startHelperOperation(m_helper->install({ packageName }), QStringLiteral("pacman -S --noconfirm -- ") + packageName);
+    startHelperOperation(m_helper->install({ packageName }),
+                         QStringLiteral("pacman -S --noconfirm --needed -- ") + packageName);
 }
 
 void PackageManager::updateAllPackages(UpgradeScope scope)
@@ -190,6 +192,24 @@ bool PackageManager::requestKeyringSetup()
     }
     emit keyringSetupRequested();
     return true;
+}
+
+void PackageManager::upgradeAndInstall(const QString& packageName)
+{
+    if (packageName.isEmpty())
+    {
+        emit operationError(tr("No package to install"));
+        return;
+    }
+    if (!checkCanStart(packageName))
+    {
+        return;
+    }
+
+    spdlog::info("{}", QString("Upgrading the system and installing %1").arg(packageName).toStdString());
+    emit operationStarted(tr("Updating the system and installing %1...").arg(packageName));
+    startHelperOperation(m_helper->upgradeAndInstall({ packageName }),
+                         QStringLiteral("pacman -Syu --noconfirm --needed -- ") + packageName);
 }
 
 void PackageManager::startHelperOperation(HelperClient::RequestId request, const QString& description)

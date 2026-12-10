@@ -657,7 +657,7 @@ TEST_CASE("Authorized Install runs pacman -S -- name and signals only its caller
     REQUIRE(finished.success);
     REQUIRE(finished.message.isEmpty());
     REQUIRE(f.client->outputLines(id) == QStringList { "fake pacman: line 1", "fake pacman: line 2" });
-    REQUIRE(f.pacmanCalls() == QList<QStringList> { { "-S", "--noconfirm", "--", "vim" } });
+    REQUIRE(f.pacmanCalls() == QList<QStringList> { { "-S", "--noconfirm", "--needed", "--", "vim" } });
 
     REQUIRE(f.polkit.requests.size() == 1);
     const AuthorizationRequest& auth = f.polkit.requests.first();
@@ -674,7 +674,7 @@ TEST_CASE("Authorized Install runs pacman -S -- name and signals only its caller
 
     const QString deps = f.client->start("Install", { names({ "a", "b" }), true });
     REQUIRE(f.client->waitFinished(deps).success);
-    REQUIRE(f.pacmanCalls().last() == QStringList { "-S", "--noconfirm", "--asdeps", "--", "a", "b" });
+    REQUIRE(f.pacmanCalls().last() == QStringList { "-S", "--noconfirm", "--needed", "--asdeps", "--", "a", "b" });
 }
 
 TEST_CASE("Unauthorized calls get NotAuthorized and run nothing", "[integration]")
@@ -1190,6 +1190,20 @@ TEST_CASE("HelperClient: EXPLORER_HELPER_BUS selects the session bus", "[integra
     qputenv("EXPLORER_HELPER_BUS", "session");
 }
 
+TEST_CASE("UpgradeAndInstall runs one pacman -Syu --needed -- names transaction", "[integration]")
+{
+    HelperFixture f;
+    REQUIRE(errorName(f.client->call("UpgradeAndInstall", { names({ "--config=x" }) }))
+            == HelperDBus::errorInvalidArgument);
+    REQUIRE(errorName(f.client->call("UpgradeAndInstall", { names({ }) })) == HelperDBus::errorInvalidArgument);
+
+    HelperClient client(f.client->connection());
+    ClientEvents events(client);
+    REQUIRE(events.waitFinished(events.waitStarted(client.upgradeAndInstall({ "vim" }))).success);
+    REQUIRE(f.pacmanCalls() == QList<QStringList> { { "-Syu", "--noconfirm", "--needed", "--", "vim" } });
+    REQUIRE(f.polkit.requests.last().actionId == HelperDBus::actionManagePackages);
+}
+
 TEST_CASE("HelperClient: install, remove and upgrade report output and results", "[integration][helper_client]")
 {
     HelperFixture f;
@@ -1207,8 +1221,8 @@ TEST_CASE("HelperClient: install, remove and upgrade report output and results",
     REQUIRE(events.waitFinished(events.waitStarted(client.remove({ "vlc" }, true))).success);
     REQUIRE(events.waitFinished(events.waitStarted(client.upgrade())).success);
     REQUIRE(f.pacmanCalls()
-            == QList<QStringList> { { "-S", "--noconfirm", "--", "vim", "git" },
-                                    { "-S", "--noconfirm", "--asdeps", "--", "dep" },
+            == QList<QStringList> { { "-S", "--noconfirm", "--needed", "--", "vim", "git" },
+                                    { "-S", "--noconfirm", "--needed", "--asdeps", "--", "dep" },
                                     { "-Rs", "--noconfirm", "--", "vlc" },
                                     { "-Rdd", "--noconfirm", "--", "vlc" },
                                     { "-Syu", "--noconfirm" } });
@@ -1468,7 +1482,7 @@ TEST_CASE("PackageManager installs, removes and upgrades through the helper", "[
         REQUIRE(events.completed.first().first);
     }
     REQUIRE(f.pacmanCalls()
-            == QList<QStringList> { { "-S", "--noconfirm", "--", "vim" },
+            == QList<QStringList> { { "-S", "--noconfirm", "--needed", "--", "vim" },
                                     { "-Rdd", "--noconfirm", "--", "vlc" },
                                     { "-Syu", "--noconfirm" } });
 
@@ -1794,7 +1808,7 @@ TEST_CASE("AurPipelineBackend builds AUR packages and installs them through the 
 
         const QList<QStringList> calls = f.pacmanCalls();
         REQUIRE(calls.size() == 3);
-        REQUIRE(calls[0] == QStringList { "-S", "--noconfirm", "--asdeps", "--", "vim" });
+        REQUIRE(calls[0] == QStringList { "-S", "--noconfirm", "--needed", "--asdeps", "--", "vim" });
         REQUIRE(calls[1].mid(0, 4) == QStringList { "-U", "--noconfirm", "--asdeps", "--" });
         REQUIRE(calls[1].size() == 5);
         REQUIRE(calls[2].mid(0, 3) == QStringList { "-U", "--noconfirm", "--" });

@@ -67,6 +67,10 @@ public:
     // to run it: emits keyringSetupRequested(). False if nothing is
     // connected to that signal, so the caller can explain the manual way.
     [[nodiscard]] bool requestKeyringSetup();
+    // Installs a repository package while updates are pending: pacman -Syu
+    // --needed -- packageName, one transaction, so it is not a partial
+    // upgrade (see PartialUpgrade::planRepoInstall).
+    void upgradeAndInstall(const QString& packageName);
     void cancelRunningOperation();
     [[nodiscard]] bool isOperationRunning() const;
     // True while the running operation is the AUR backend's (a build can
