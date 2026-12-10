@@ -22,6 +22,8 @@ add_library(helper_core STATIC
     pseudo_terminal.h
     staging.cpp
     staging.h
+    stale_lock.cpp
+    stale_lock.h
 )
 
 target_include_directories(helper_core PUBLIC ${CMAKE_SOURCE_DIR}/src)

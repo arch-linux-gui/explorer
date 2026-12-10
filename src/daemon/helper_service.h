@@ -122,7 +122,8 @@ public slots:
     Q_SCRIPTABLE QString SetRepositoryEnabled(const QString& repository, bool enabled);
     // SIGINT to the operation's pacman (only the caller that started it).
     Q_SCRIPTABLE void Cancel(const QString& operationId);
-    // Removes <DBPath>/db.lck if no pacman process is running.
+    // Removes <DBPath>/db.lck if it is a regular file and no pacman process
+    // is running (see stale_lock.h).
     Q_SCRIPTABLE bool RemoveStaleLock();
 
 private:

@@ -4,11 +4,11 @@
 #include "core/helper_dbus.h"
 #include "core/pacman_conf.h"
 #include "core/pacman_conf_edit.h"
-#include "core/proc_scan.h"
 #include "helper_commands.h"
 #include "polkit_authority.h"
 #include "pseudo_terminal.h"
 #include "staging.h"
+#include "stale_lock.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -318,13 +318,16 @@ bool HelperService::RemoveStaleLock()
                           return;
                       }
                       const QString lock = QDir(dbPath()).filePath(QStringLiteral("db.lck"));
-                      bool removed = false;
-                      if (QFileInfo::exists(lock) && !ProcScan::isProcessRunning(m_config.procRoot, "pacman"))
+                      QString error;
+                      const StaleLock::Result result = StaleLock::removeIfStale(lock, m_config.procRoot, &error);
+                      if (result != StaleLock::Result::NoLock)
                       {
-                          removed = QFile::remove(lock);
-                          spdlog::info("removed stale lock {}: {}", lock.toStdString(), removed);
+                          spdlog::info("stale lock {}: {} {}",
+                                       lock.toStdString(),
+                                       StaleLock::resultName(result),
+                                       error.toStdString());
                       }
-                      m_bus.send(request.createReply(QVariant(removed)));
+                      m_bus.send(request.createReply(QVariant(result == StaleLock::Result::Removed)));
                   });
     return false;
 }

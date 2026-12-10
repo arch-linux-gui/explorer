@@ -50,6 +50,7 @@ add_executable(explorer_helper_tests
     test_proc_scan.cpp
     test_pseudo_terminal.cpp
     test_staging.cpp
+    test_stale_lock.cpp
 )
 
 target_compile_definitions(explorer_helper_tests PRIVATE
