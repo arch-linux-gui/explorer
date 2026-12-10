@@ -2,11 +2,11 @@
 #include "../core/alpm_wrapper.h"
 #include "../core/package_manager.h"
 #include "../core/partial_upgrade.h"
-#include "../core/progress_parser.h"
 #include "../core/safe_link.h"
 #include "../utils/logging.h"
 #include "partial_upgrade_prompt.h"
 #include "plain_text_log.h"
+#include "progress_view.h"
 #include "transaction_preview_dialog.h"
 #include <QCoreApplication>
 #include <QDesktopServices>
@@ -66,6 +66,10 @@ PackageDetailsDialog::PackageDetailsDialog(const PackageInfo& info, QWidget* par
             &PackageDetailsDialog::onOperationStarted);
     connect(
         &PackageManager::instance(), &PackageManager::operationOutput, this, &PackageDetailsDialog::onOperationOutput);
+    connect(&PackageManager::instance(),
+            &PackageManager::operationProgress,
+            this,
+            &PackageDetailsDialog::onOperationProgress);
     connect(&PackageManager::instance(),
             &PackageManager::operationCompleted,
             this,
@@ -629,16 +633,13 @@ bool PackageDetailsDialog::confirmForceRemove()
 
 void PackageDetailsDialog::showProgress(const QString& message)
 {
-    m_progressLabel->setText(message);
-    m_progressBar->setRange(0, 100);
-    m_progressBar->setValue(0);
+    // Indeterminate until the helper reports how far the operation is.
+    m_progress.start(message);
+    showProgressState(m_progressLabel, m_progressBar, m_progress.state());
     m_progressWidget->show();
     m_progressBar->show();
     m_progressLabel->show();
     m_logViewer->clear();
-    m_currentOperation = message;
-    m_totalPackages = 0;
-    m_currentPackage = 0;
 }
 
 void PackageDetailsDialog::hideProgress()
@@ -666,32 +667,6 @@ void PackageDetailsDialog::toggleLogViewer()
     }
 }
 
-void PackageDetailsDialog::parseProgressOutput(const QString& output)
-{
-    // Parsing itself lives in core/progress_parser.{h,cpp} (pure logic, unit
-    // tested there); this just applies the result to the dialog's widgets.
-    const ProgressParseResult result = parseOperationProgress(output);
-
-    if (result.statusText)
-    {
-        m_progressLabel->setText(*result.statusText);
-    }
-
-    if (result.currentPackage)
-    {
-        m_currentPackage = *result.currentPackage;
-    }
-    if (result.totalPackages)
-    {
-        m_totalPackages = *result.totalPackages;
-    }
-
-    if (result.progressPercent)
-    {
-        m_progressBar->setValue(*result.progressPercent);
-    }
-}
-
 void PackageDetailsDialog::onOperationStarted(const QString& message)
 {
     showProgress(message);
@@ -714,9 +689,19 @@ void PackageDetailsDialog::onOperationOutput(const QString& output)
     cursor.movePosition(QTextCursor::End);
     m_logViewer->setTextCursor(cursor);
 
-    // Parse output for progress information. The widgets repaint on their own
-    // when control returns to the event loop.
-    parseProgressOutput(output);
+    // AUR pipeline stages become the status text.
+    if (m_progress.onOutput(output))
+    {
+        showProgressState(m_progressLabel, m_progressBar, m_progress.state());
+    }
+}
+
+void PackageDetailsDialog::onOperationProgress(const OperationProgress& progress)
+{
+    if (m_progress.onProgress(progress))
+    {
+        showProgressState(m_progressLabel, m_progressBar, m_progress.state());
+    }
 }
 
 void PackageDetailsDialog::onOperationCompleted(bool success, const QString& message)

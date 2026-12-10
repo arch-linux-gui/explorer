@@ -50,8 +50,8 @@ Contributions are welcome and appreciated! To contribute:
 │   │   ├── package_manager.h
 │   │   ├── pacman_conf.cpp
 │   │   ├── pacman_conf.h
-│   │   ├── progress_parser.cpp
-│   │   ├── progress_parser.h
+│   │   ├── progress_tracker.cpp
+│   │   ├── progress_tracker.h
 │   │   └── CMakeLists.txt
 │   ├── gui
 │   │   ├── home_widget.cpp
@@ -82,7 +82,7 @@ Contributions are welcome and appreciated! To contribute:
 ├── tests
 │   ├── test_aur_helper.cpp
 │   ├── test_pacman_conf.cpp
-│   ├── test_progress_parser.cpp
+│   ├── test_progress_tracker.cpp
 │   └── CMakeLists.txt
 └── TODO.md
 
@@ -136,12 +136,32 @@ end on a session bus. `--session-bus` and the `EXPLORER_HELPER_*`
 variables exist for tests only, are ignored on the system bus, and
 `--session-bus` is refused as root.
 
-#### pacman_conf / progress_parser
+#### Operation progress
+explorer-helper runs pacman on a pseudo-terminal (`daemon/pseudo_terminal`)
+in the C.UTF-8 locale, so pacman draws its progress bars and writes its
+output as it happens (to a pipe it writes in blocks: nothing of a download
+arrived until it was over). `daemon/pacman_output` turns that stream into
+log lines without the bars, and into an `OperationProgress`
+(`core/operation_progress.h`): the phase, item i of n, and an overall
+percentage that weights the phases (downloads 60, checks 10, package
+changes 20, hooks 5; a removal is changes 90, hooks 10) and never goes
+back. The helper sends it as the `OperationProgress` D-Bus signal whenever
+it changes. In the GUI, `ProgressTracker` turns reports into the label text
+and the bar (indeterminate until the total is known; it only moves
+forward), and `gui/progress_view.h` applies that to the widgets. The parser
+is tested with recorded pacman output in `tests/fixtures/pacman`.
+
+The helper logs each operation's timings to the journal (`journalctl -u
+explorer-helper -o short-precise`): when pacman starts, its first output,
+each phase, and when it exits, in milliseconds since the request was
+authorized.
+
+#### pacman_conf / progress_tracker
 Pure, dependency-free logic pulled out of GUI classes specifically so it can
 be unit tested: `pacman_conf` scans `pacman.conf` text for the state of
 a repository section such as `[multilib]` or `[alg-repo]` (`SettingsWidget` reads the file and calls
-into it); `progress_parser` turns raw pacman/makepkg output lines into a
-`ProgressParseResult` (`PackageDetailsDialog` applies the result to its
+into it); `progress_tracker` decides what an operation's progress label and
+bar show (`PackageDetailsDialog` and `UpdatesWidget` apply it to their
 widgets). When adding logic to a GUI class, prefer this pattern — a free
 function in `core` taking plain data in and returning plain data out — over
 burying it in a slot that touches widgets directly, so it stays testable.
@@ -234,10 +254,11 @@ return plain data, with no Qt Widgets or I/O, for example:
 - `PacmanConf::isRepositoryEnabled` — `pacman.conf` section-state parsing
 - `PacmanConfEdit::setRepositoryEnabled` — enabling or disabling a section,
   given the lines a new section gets (`HelperCommands::defaultSectionBody`)
-- `parseOperationProgress` — pacman/makepkg output line → `ProgressParseResult`
+- `PacmanOutput` — pacman's terminal output → log lines and `OperationProgress`
+- `ProgressTracker` — progress reports and AUR stage lines → label text and bar value
 
 When you add a test-worthy piece of logic to a GUI class, pull it out the
-same way (see [pacman_conf / progress_parser](#pacman_conf--progress_parser)
+same way (see [pacman_conf / progress_tracker](#pacman_conf--progress_tracker)
 above) rather than writing it inline in a slot.
 
 `BUILD_TESTING` (from CMake's built-in `CTest` module, default `ON`) gates

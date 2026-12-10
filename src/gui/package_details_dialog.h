@@ -1,7 +1,9 @@
 #ifndef PACKAGE_DETAILS_DIALOG_H
 #define PACKAGE_DETAILS_DIALOG_H
 
+#include "../core/operation_progress.h"
 #include "../core/package_commands.h"
+#include "../core/progress_tracker.h"
 #include "../utils/types.h"
 #include <QDialog>
 #include <QFutureWatcher>
@@ -32,7 +34,6 @@ private:
     void showProgress(const QString& message);
     void hideProgress();
     void toggleLogViewer();
-    void parseProgressOutput(const QString& output);
     QString findDesktopFile() const;
     bool verifyDesktopFile(const QString& desktopFilePath, const QStringList& nameVariants) const;
     void launchApplication();
@@ -81,10 +82,8 @@ private:
     // Set when "Upgrade System First" was chosen: install once it succeeds.
     bool m_installAfterUpgrade = false;
 
-    // Progress tracking
-    QString m_currentOperation;
-    int m_totalPackages = 0;
-    int m_currentPackage = 0;
+    // What the progress label and bar show.
+    ProgressTracker m_progress;
 
 private slots:
     void onInstall();
@@ -92,6 +91,7 @@ private slots:
     void onUninstall();
     void onOperationStarted(const QString& message);
     void onOperationOutput(const QString& output);
+    void onOperationProgress(const OperationProgress& progress);
     void onOperationCompleted(bool success, const QString& message);
     void onOperationError(const QString& error);
 };

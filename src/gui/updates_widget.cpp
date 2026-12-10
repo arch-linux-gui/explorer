@@ -6,6 +6,7 @@
 #include "../utils/logging.h"
 #include "partial_upgrade_prompt.h"
 #include "plain_text_log.h"
+#include "progress_view.h"
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QMessageBox>
@@ -130,6 +131,7 @@ UpdatesWidget::UpdatesWidget(QWidget* parent)
     // Connect to PackageManager signals
     connect(&PackageManager::instance(), &PackageManager::operationStarted, this, &UpdatesWidget::onOperationStarted);
     connect(&PackageManager::instance(), &PackageManager::operationOutput, this, &UpdatesWidget::onOperationOutput);
+    connect(&PackageManager::instance(), &PackageManager::operationProgress, this, &UpdatesWidget::onOperationProgress);
     connect(
         &PackageManager::instance(), &PackageManager::operationCompleted, this, &UpdatesWidget::onOperationCompleted);
     connect(&PackageManager::instance(), &PackageManager::operationError, this, &UpdatesWidget::onOperationError);
@@ -492,9 +494,9 @@ QString UpdatesWidget::formatSize(qint64 bytes)
 
 void UpdatesWidget::showProgress(const QString& message)
 {
-    m_progressLabel->setText(message);
-    m_progressBar->setRange(0, 100);
-    m_progressBar->setValue(0);
+    // Indeterminate until the helper reports how far the operation is.
+    m_progress.start(message);
+    showProgressState(m_progressLabel, m_progressBar, m_progress.state());
     m_progressWidget->show();
     m_progressBar->show();
     m_progressLabel->show();
@@ -556,24 +558,18 @@ void UpdatesWidget::onOperationOutput(const QString& output)
     cursor.movePosition(QTextCursor::End);
     m_logViewer->setTextCursor(cursor);
 
-    // Try to parse progress information from output
-    // This is a simple implementation - could be enhanced
-    const QString trimmed = output.trimmed();
-    if (trimmed.startsWith(QLatin1String(">> ")) && !trimmed.startsWith(QLatin1String(">> Executing:")))
+    // AUR pipeline stages become the status text.
+    if (m_progress.onOutput(output))
     {
-        // An AUR pipeline stage ("Building foo ... (1 of 2)").
-        m_progressLabel->setText(trimmed.mid(3));
-        m_progressBar->setRange(0, 0);
+        showProgressState(m_progressLabel, m_progressBar, m_progress.state());
     }
-    else if (output.contains("downloading", Qt::CaseInsensitive))
+}
+
+void UpdatesWidget::onOperationProgress(const OperationProgress& progress)
+{
+    if (m_progress.onProgress(progress))
     {
-        m_progressLabel->setText("Downloading packages...");
-        m_progressBar->setRange(0, 0);  // Indeterminate
-    }
-    else if (output.contains("installing", Qt::CaseInsensitive))
-    {
-        m_progressLabel->setText("Installing packages...");
-        m_progressBar->setRange(0, 0);  // Indeterminate
+        showProgressState(m_progressLabel, m_progressBar, m_progress.state());
     }
 }
 

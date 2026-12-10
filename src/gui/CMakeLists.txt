@@ -25,6 +25,7 @@ add_library(gui STATIC
     pkgbuild_review_dialog.cpp
     pkgbuild_review_dialog.h
     plain_text_log.h
+    progress_view.h
     transaction_preview_dialog.cpp
     transaction_preview_dialog.h
     ${CMAKE_SOURCE_DIR}/resources.qrc

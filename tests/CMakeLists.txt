@@ -19,7 +19,7 @@ add_executable(explorer_tests
     test_pacman_conf.cpp
     test_pacman_conf_edit.cpp
     test_partial_upgrade.cpp
-    test_progress_parser.cpp
+    test_progress_tracker.cpp
     test_result_view.cpp
     test_safe_link.cpp
     test_srcinfo.cpp

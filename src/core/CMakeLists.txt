@@ -43,8 +43,8 @@ add_library(core STATIC
     pacman_conf_edit.h
     partial_upgrade.cpp
     partial_upgrade.h
-    progress_parser.cpp
-    progress_parser.h
+    progress_tracker.cpp
+    progress_tracker.h
     result_view.cpp
     result_view.h
     safe_link.cpp
