@@ -120,7 +120,8 @@ Asynchronous client of the `org.arkalinuxgui.Explorer1` D-Bus interface
 `operationStarted`, `operationOutput` lines and one `operationFinished`;
 refusals (not authorized, busy, invalid argument, helper not installed)
 arrive as `requestFailed` with a user-facing message. `SettingsWidget` has
-its own instance for repository changes and the stale-lock removal.
+its own instance for repository changes and the stale-lock removal;
+`SystemCheckStrip` has one for `InitializeKeyring` and `RemoveStaleLock`.
 
 ### explorer-helper (src/daemon)
 The root D-Bus helper. It is D-Bus activated on the system bus, checks
@@ -130,7 +131,11 @@ caller, and exits when idle. `chaotic_aur.{h,cpp}` holds the Chaotic-AUR
 setup that enabling `chaotic-aur` runs every time, after Chaotic-AUR's
 instructions: the pinned key fingerprint, keyserver and package URLs, the
 `pacman-key --recv-keys`/`--finger`/`--lsign-key` and `pacman -U` argv,
-and the check that the received key has the pinned fingerprint. `helper_core` holds its D-Bus-free logic and
+and the check that the received key has the pinned fingerprint.
+`keyring_setup` holds `InitializeKeyring`'s `pacman-key --init`/`--populate`
+steps and when it is refused (`pacman-init.service` running, `db.lck`
+present); `stale_lock` removes `db.lck` only if it is a regular file and no
+pacman runs. `helper_core` holds its D-Bus-free logic and
 is unit tested; `tests/test_helper_integration.cpp` runs the binary end to
 end on a session bus. `--session-bus` and the `EXPLORER_HELPER_*`
 variables exist for tests only, are ignored on the system bus, and
@@ -166,8 +171,27 @@ widgets). When adding logic to a GUI class, prefer this pattern — a free
 function in `core` taking plain data in and returning plain data out — over
 burying it in a slot that touches widgets directly, so it stays testable.
 
+#### System checks
+`core/system_checks` decides, unprivileged, whether packages can be
+installed: the keyring (`<GpgDir>/pubring.gpg` or `pubring.kbx`, not
+empty; "preparing" while `pacman-init.service` is starting or queued,
+asked over D-Bus by `core/systemd_unit`), the lock (`<DBPath>/db.lck`,
+with `ProcScan` telling a running pacman from a stale lock), the package
+lists (`<DBPath>/sync/<repo>.db` for every enabled repository: missing
+blocks, the newest one older than the Settings threshold warns) and the
+mirrors (an active `Server` line for every enabled repository, its own or
+in an `Include` file). `takeSnapshot()` does the file reads with paths from
+`SystemChecks::Paths`; everything else is pure and gives one `Result` per
+check. `gui/system_check_strip` runs it on the thread pool and shows it;
+`gui/action_gate` disables guarded Install/Remove/Update buttons while
+`blockingReason()` names a reason. Never-downloaded lists do not block
+upgrades, since `pacman -Syu` is what downloads them. New package action
+buttons should be guarded with `ActionGate::instance().guard(button,
+operation)`.
+
 ### GUI Components
 - **MainWindow**: Tabbed interface container
+- **SystemCheckStrip**: The system checks above the tabs, with their fixes
 - **HomeWidget**: Featured packages display
 - **SearchWidget**: Package search with filtering
 - **InstalledWidget**: Installed package browser
@@ -256,6 +280,10 @@ return plain data, with no Qt Widgets or I/O, for example:
   given the lines a new section gets (`HelperCommands::defaultSectionBody`)
 - `PacmanOutput` — pacman's terminal output → log lines and `OperationProgress`
 - `ProgressTracker` — progress reports and AUR stage lines → label text and bar value
+- `SystemChecks` — keyring, lock, package list and mirror checks on a temporary tree
+  (fake `/proc`, file times set by the test)
+
+`explorer_gui_tests` covers `ActionGate` on Qt's offscreen platform.
 
 When you add a test-worthy piece of logic to a GUI class, pull it out the
 same way (see [pacman_conf / progress_tracker](#pacman_conf--progress_tracker)
@@ -293,7 +321,8 @@ the integration test runs it against the real helper with a real makepkg.
 Explorer itself never runs as root. Root operations (repository installs,
 removals and upgrades, enabling or disabling `multilib`, `alg-repo`,
 `alg-settings` or `chaotic-aur` (including Chaotic-AUR's key, keyring and
-mirrorlist), removing a stale pacman lock) are methods of `explorer-helper` on the
+mirrorlist), removing a stale pacman lock, setting up a missing pacman
+keyring) are methods of `explorer-helper` on the
 system bus, authorized by polkit:
 
 - `org.arkalinuxgui.explorer.manage-packages` (`auth_admin_keep`)
