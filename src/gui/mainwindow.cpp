@@ -113,6 +113,11 @@ void MainWindow::setupUi()
             [this]() { m_tabWidget->setCurrentWidget(m_updatesWidget); });
     connect(m_settingsWidget, &SettingsWidget::multilibStatusChanged, m_checkStrip, &SystemCheckStrip::recheck);
     connect(m_settingsWidget, &SettingsWidget::chaoticAurStatusChanged, m_checkStrip, &SystemCheckStrip::recheck);
+    // A failed operation's "Set Up Keys" button runs the strip's keyring setup.
+    connect(&PackageManager::instance(),
+            &PackageManager::keyringSetupRequested,
+            m_checkStrip,
+            &SystemCheckStrip::setUpKeys);
 
     setCentralWidget(central);
     createMenuBar();

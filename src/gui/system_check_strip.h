@@ -45,6 +45,9 @@ public:
 
     // Runs the checks again (once more after a run in progress).
     void recheck();
+    // "Set up keys": explorer-helper InitializeKeyring. Also what a failed
+    // operation's "Set Up Keys" button runs (PackageManager::keyringSetupRequested).
+    void setUpKeys();
 
 signals:
     // "Update system" started the upgrade; its progress is on the Updates page.
@@ -67,7 +70,6 @@ private:
     void updateVisibility();
     void onRowButton(int row);
 
-    void setUpKeys();
     void removeStaleLock();
     void updateSystem();
     void openMirrorSettings();
