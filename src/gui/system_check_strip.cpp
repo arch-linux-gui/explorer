@@ -3,6 +3,7 @@
 #include "../core/package_manager.h"
 #include "../utils/logging.h"
 #include "action_gate.h"
+#include "system_check_settings.h"
 
 #include <QDBusConnection>
 #include <QGuiApplication>
@@ -158,6 +159,11 @@ SystemCheckStrip::SystemCheckStrip(const SystemChecks::Paths& paths, QWidget* pa
     connect(&manager, &PackageManager::operationCompleted, this, &SystemCheckStrip::recheck);
     connect(&manager, &PackageManager::operationError, this, &SystemCheckStrip::recheck);
 
+    connect(&SystemCheckPreferences::instance(),
+            &SystemCheckPreferences::staleHoursChanged,
+            this,
+            &SystemCheckStrip::recheck);
+
     connect(qGuiApp,
             &QGuiApplication::applicationStateChanged,
             this,
@@ -269,8 +275,10 @@ void SystemCheckStrip::finishRunIfDone()
     m_lastRun.start();
 
     const QList<SystemChecks::Result> previous = m_results;
-    m_results = SystemChecks::evaluate(
-        m_snapshotWatcher->result(), m_pacmanInit, QDateTime::currentDateTime(), SystemChecks::defaultStaleHours);
+    m_results = SystemChecks::evaluate(m_snapshotWatcher->result(),
+                                       m_pacmanInit,
+                                       QDateTime::currentDateTime(),
+                                       SystemCheckPreferences::instance().staleHours());
     if (m_keyringRequest != 0 || !m_keyringOperation.isEmpty())
     {
         // Our own InitializeKeyring is still running.

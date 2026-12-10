@@ -8,6 +8,8 @@ add_library(gui STATIC
     home_widget.h
     search_widget.cpp
     search_widget.h
+    system_check_settings.cpp
+    system_check_settings.h
     system_check_strip.cpp
     system_check_strip.h
     installed_widget.cpp

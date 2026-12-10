@@ -6,6 +6,7 @@
 #include "../core/pacman_conf.h"
 #include "../utils/logging.h"
 #include "action_gate.h"
+#include "system_check_settings.h"
 #include <QFile>
 #include <QHBoxLayout>
 #include <QMessageBox>
@@ -114,6 +115,9 @@ void SettingsWidget::setupUi()
     // Maintenance Settings
     createMaintenanceSettings();
     mainLayout->addWidget(m_maintenanceGroup);
+
+    // System checks (the strip above the tabs)
+    mainLayout->addWidget(new SystemCheckSettingsGroup(contentWidget));
 
     // Status label
     m_statusLabel = new QLabel(contentWidget);
