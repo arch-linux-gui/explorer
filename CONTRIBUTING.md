@@ -156,6 +156,22 @@ and the bar (indeterminate until the total is known; it only moves
 forward), and `gui/progress_view.h` applies that to the widgets. The parser
 is tested with recorded pacman output in `tests/fixtures/pacman`.
 
+AUR operations have no pacman progress of their own. `core/aur_progress`
+(`AurProgress`) splits one into weighted segments once its plan is known
+(resolving and review 1, repository dependencies 2, then per AUR base:
+build 6, install 1; `upgradeAll()` gives `pacman -Syu` the first 50%). The
+helper steps forward the helper's `OperationProgress` into their segment;
+fetching and makepkg are indeterminate, and a build shows makepkg's
+current `==> ` stage. `AurPipelineBackend` emits the result as
+`AurBackend::progress(text, percent)`, `PackageManager` as
+`operationStatus()`, and `ProgressTracker::onStatus()` applies it.
+
+The operation logs (`gui/operation_log_view`) are a `QPlainTextEdit`
+capped at 5000 lines, filled every 100 ms in one insertion, following new
+output only when scrolled to the bottom. `core/operation_log`
+(`OperationLog`) keeps the whole output of the last operation for **Copy
+Log** and **Save Log...**.
+
 The helper logs each operation's timings to the journal (`journalctl -u
 explorer-helper -o short-precise`): when pacman starts, its first output,
 each phase, and when it exits, in milliseconds since the request was
@@ -303,6 +319,9 @@ return plain data, with no Qt Widgets or I/O, for example:
 - `SystemChecks` — keyring, lock, package list and mirror checks on a temporary tree
   (fake `/proc`, file times set by the test)
 - `OperationFailures::classify` — a failed operation's log lines → why it failed
+- `AurProgress` — AUR pipeline stages and helper reports → weighted overall progress
+- `OperationLog` — operation output → log lines, batches for the view, the whole log
+- `PartialUpgrade::planRepoInstall` — pending updates → plain install or `-Syu --needed -- <pkg>`
 
 `explorer_gui_tests` covers `ActionGate` on Qt's offscreen platform.
 
@@ -327,7 +346,7 @@ Explorer builds AUR packages itself; there is no yay/paru dependency.
    order, the first one with the plan summary; `MainWindow` shows a
    `PkgbuildReviewDialog` and answers `acceptReview(id)`/`rejectReview(id)`.
    Nothing is installed or built before every PKGBUILD is approved.
-3. One helper `Install(repoPackages, asDeps=true)`, then for each base:
+3. One helper `Install(repoPackages, asDeps=true)` (`pacman -S --needed`), then for each base:
    re-check its dependencies, `makepkg --noconfirm` (no `-s`, as the user),
    `InstallBuilt(fds, asDeps)` with only the requested split packages.
 
@@ -340,7 +359,9 @@ the integration test runs it against the real helper with a real makepkg.
 ## Privileges
 
 Explorer itself never runs as root. Root operations (repository installs,
-removals and upgrades, updating `archlinux-keyring` followed by a full
+removals and upgrades, `UpgradeAndInstall`, the single `pacman -Syu
+--needed -- <pkg>` transaction for installing while updates are pending,
+updating `archlinux-keyring` followed by a full
 upgrade (`RefreshKeyring`), enabling or disabling `multilib`, `alg-repo`,
 `alg-settings` or `chaotic-aur` (including Chaotic-AUR's key, keyring and
 mirrorlist), removing a stale pacman lock, setting up a missing pacman
