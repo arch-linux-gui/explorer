@@ -4,6 +4,7 @@
 #include "../core/partial_upgrade.h"
 #include "../core/safe_link.h"
 #include "../utils/logging.h"
+#include "action_gate.h"
 #include "partial_upgrade_prompt.h"
 #include "plain_text_log.h"
 #include "progress_view.h"
@@ -363,12 +364,14 @@ void PackageDetailsDialog::setupUi()
     m_installButton->setMinimumHeight(35);
     m_installButton->setProperty("class", "primary-btn");
     connect(m_installButton, &QPushButton::clicked, this, &PackageDetailsDialog::onInstall);
+    ActionGate::instance().guard(m_installButton, SystemChecks::Operation::Install);
     buttonLayout->addWidget(m_installButton);
 
     m_uninstallButton->setMinimumWidth(100);
     m_uninstallButton->setMinimumHeight(35);
     m_uninstallButton->setProperty("class", "danger-btn");
     connect(m_uninstallButton, &QPushButton::clicked, this, &PackageDetailsDialog::onUninstall);
+    ActionGate::instance().guard(m_uninstallButton, SystemChecks::Operation::Remove);
     buttonLayout->addWidget(m_uninstallButton);
 
     m_launchButton->setMinimumWidth(100);

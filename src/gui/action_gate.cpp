@@ -20,7 +20,6 @@ void ActionGate::guard(QAbstractButton* button, SystemChecks::Operation operatio
     m_guarded.append(Guarded {
         .button = button,
         .operation = operation,
-        .wanted = !button->testAttribute(Qt::WA_ForceDisabled),
         .blocked = false,
         .toolTip = { },
     });
@@ -56,14 +55,10 @@ bool ActionGate::eventFilter(QObject* watched, QEvent* event)
     {
         if (Guarded* guarded = find(watched))
         {
-            // The owner called setEnabled() (or a parent changed): remember
-            // what it asked for, and keep the button disabled if blocked.
-            guarded->wanted = !guarded->button->testAttribute(Qt::WA_ForceDisabled);
-            if (guarded->blocked && guarded->wanted)
+            // The owner (or a parent) enabled it while blocked.
+            if (guarded->blocked && guarded->button->isEnabled())
             {
-                m_applying = true;
-                guarded->button->setEnabled(false);
-                m_applying = false;
+                disableKeepingRequest(guarded->button);
             }
         }
     }
@@ -78,7 +73,6 @@ void ActionGate::apply(Guarded& guarded)
         return;
     }
     const QString blockedBy = reason(guarded.operation);
-    m_applying = true;
     if (!blockedBy.isEmpty())
     {
         if (!guarded.blocked)
@@ -86,15 +80,27 @@ void ActionGate::apply(Guarded& guarded)
             guarded.toolTip = button->toolTip();
         }
         button->setToolTip(blockedBy);
-        button->setEnabled(false);
+        disableKeepingRequest(button);
         guarded.blocked = true;
     }
     else if (guarded.blocked)
     {
         button->setToolTip(guarded.toolTip);
-        button->setEnabled(guarded.wanted);
         guarded.blocked = false;
+        m_applying = true;
+        button->setEnabled(!button->testAttribute(Qt::WA_ForceDisabled));
+        m_applying = false;
     }
+}
+
+void ActionGate::disableKeepingRequest(QAbstractButton* button)
+{
+    const bool ownerDisabled = button->testAttribute(Qt::WA_ForceDisabled);
+    m_applying = true;
+    button->setEnabled(false);
+    // As for a child of a disabled widget: disabled, but not by request. An
+    // owner's setEnabled(false) while blocked sets the flag again.
+    button->setAttribute(Qt::WA_ForceDisabled, ownerDisabled);
     m_applying = false;
 }
 

@@ -5,6 +5,7 @@
 #include "../core/package_manager.h"
 #include "../core/pacman_conf.h"
 #include "../utils/logging.h"
+#include "action_gate.h"
 #include <QFile>
 #include <QHBoxLayout>
 #include <QMessageBox>
@@ -251,6 +252,7 @@ void SettingsWidget::createChaoticAurSettings()
                                         "Run it again to repair a setup whose key is missing, e.g. after a new "
                                         "pacman keyring."));
     connect(m_setupChaoticButton, &QPushButton::clicked, this, &SettingsWidget::onSetupChaoticClicked);
+    ActionGate::instance().guard(m_setupChaoticButton, SystemChecks::Operation::Install);
     setupLayout->addWidget(m_setupChaoticButton);
 
     chaoticLayout->addLayout(setupLayout);
@@ -281,6 +283,7 @@ void SettingsWidget::createChaoticAurSettings()
     m_removeChaoticButton->setMinimumWidth(150);
     m_removeChaoticButton->setToolTip(tr("Disable the repository and remove chaotic-keyring and chaotic-mirrorlist."));
     connect(m_removeChaoticButton, &QPushButton::clicked, this, &SettingsWidget::onRemoveChaoticClicked);
+    ActionGate::instance().guard(m_removeChaoticButton, SystemChecks::Operation::Remove);
     removeLayout->addWidget(m_removeChaoticButton);
 
     chaoticLayout->addLayout(removeLayout);
@@ -354,6 +357,7 @@ void SettingsWidget::createMaintenanceSettings()
            "Syncing without upgrading (pacman -Sy) would leave the system in an unsupported partial-upgrade "
            "state."));
     connect(m_syncReposButton, &QPushButton::clicked, this, &SettingsWidget::onSyncReposClicked);
+    ActionGate::instance().guard(m_syncReposButton, SystemChecks::Operation::Upgrade);
     syncReposLayout->addWidget(m_syncReposButton);
 
     maintenanceLayout->addLayout(syncReposLayout);

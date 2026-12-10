@@ -4,6 +4,7 @@
 #include "../core/package_manager.h"
 #include "../core/partial_upgrade.h"
 #include "../utils/logging.h"
+#include "action_gate.h"
 #include "partial_upgrade_prompt.h"
 #include "plain_text_log.h"
 #include "progress_view.h"
@@ -68,6 +69,7 @@ public:
         // Pass the whole UpdateInfo: the repository decides whether this goes
         // to pacman or to the AUR helper.
         connect(updateButton, &QPushButton::clicked, this, [this]() { emit updateRequested(m_info); });
+        ActionGate::instance().guard(updateButton, SystemChecks::Operation::Upgrade);
         layout->addWidget(updateButton);
 
         setLayout(layout);
@@ -162,6 +164,7 @@ void UpdatesWidget::setupUi()
     m_updateAllButton->setProperty("class", "primary-btn");
     m_updateAllButton->setEnabled(false);
     connect(m_updateAllButton, &QPushButton::clicked, this, &UpdatesWidget::onUpdateAll);
+    ActionGate::instance().guard(m_updateAllButton, SystemChecks::Operation::Upgrade);
     headerLayout->addWidget(m_updateAllButton);
 
     m_cancelButton = new QPushButton(tr("Cancel"), this);

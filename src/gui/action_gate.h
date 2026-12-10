@@ -16,9 +16,10 @@ class QAbstractButton;
  * A guarded button stays disabled, with the reason as its tooltip, while
  * SystemChecks::blockingReason() names one for its operation (install,
  * remove or upgrade). The button's owner keeps calling setEnabled() as
- * before: the gate remembers what the owner asked for (Qt's
- * WA_ForceDisabled) and restores it, and the old tooltip, once nothing
- * blocks. Browsing and search are never affected.
+ * before. The gate disables a button the way a disabled parent does: Qt's
+ * WA_ForceDisabled keeps saying what the owner asked for, also for calls
+ * made while blocked, and that state and the old tooltip come back once
+ * nothing blocks. Browsing and search are never affected.
  *
  * SystemCheckStrip feeds it the results. GUI thread only.
  */
@@ -51,8 +52,6 @@ private:
     {
         QPointer<QAbstractButton> button;
         SystemChecks::Operation operation = SystemChecks::Operation::Install;
-        // What the button's owner last asked for with setEnabled().
-        bool wanted = true;
         bool blocked = false;
         // The owner's tooltip, restored when no longer blocked.
         QString toolTip;
@@ -61,6 +60,8 @@ private:
     ActionGate() = default;
 
     void apply(Guarded& guarded);
+    // Disables the button but keeps WA_ForceDisabled, the owner's request.
+    void disableKeepingRequest(QAbstractButton* button);
     Guarded* find(const QObject* button);
 
     QList<Guarded> m_guarded;

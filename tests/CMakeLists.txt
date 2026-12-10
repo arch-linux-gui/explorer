@@ -110,3 +110,23 @@ if(DBUS_RUN_SESSION)
 else()
     message(STATUS "dbus-run-session not found: explorer-helper integration test disabled")
 endif()
+
+# The GUI's ActionGate, on Qt's offscreen platform.
+add_executable(explorer_gui_tests
+    test_action_gate.cpp
+)
+
+target_link_libraries(explorer_gui_tests PRIVATE
+    gui
+    Catch2::Catch2WithMain
+)
+
+target_compile_options(explorer_gui_tests PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+)
+
+catch_discover_tests(explorer_gui_tests
+    PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+)
