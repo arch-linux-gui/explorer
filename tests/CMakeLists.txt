@@ -46,8 +46,13 @@ add_executable(explorer_helper_tests
     test_helper_commands.cpp
     test_helper_config.cpp
     test_output_buffer.cpp
+    test_pacman_output.cpp
     test_proc_scan.cpp
     test_staging.cpp
+)
+
+target_compile_definitions(explorer_helper_tests PRIVATE
+    PACMAN_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/pacman"
 )
 
 target_link_libraries(explorer_helper_tests PRIVATE

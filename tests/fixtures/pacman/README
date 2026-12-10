@@ -1,0 +1,10 @@
+pacman 7.1 output recorded on a pseudo-terminal the way explorer-helper runs
+it (raw mode, 200 columns, LC_ALL=C.UTF-8), against a scratch root and
+database under fakeroot (scriptlets off, two test hooks that fail because
+fakeroot cannot chroot):
+
+  install.raw          -S qt6-base kate vlc python (cached, reinstalls)
+  remove.raw           -Rs kate
+  download-single.raw  -Sw kate (one file: no "Total" bar)
+  download-multi.raw   -Sw gimp vlc kate (parallel downloads, cursor moves)
+  sync.raw             -Sy
