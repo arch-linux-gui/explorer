@@ -13,6 +13,7 @@ add_executable(explorer_tests
     test_aur_rpc.cpp
     test_helper_client.cpp
     test_operation_outcome.cpp
+    test_operation_progress.cpp
     test_output_tail.cpp
     test_package_commands.cpp
     test_pacman_conf.cpp

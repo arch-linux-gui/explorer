@@ -29,6 +29,8 @@ add_library(core STATIC
     aur_rpc.h
     operation_outcome.cpp
     operation_outcome.h
+    operation_progress.cpp
+    operation_progress.h
     output_tail.cpp
     output_tail.h
     package_commands.cpp
