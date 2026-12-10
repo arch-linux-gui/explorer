@@ -288,17 +288,16 @@ void SystemCheckStrip::finishRunIfDone()
         keyring.action = SystemChecks::Action::None;
     }
 
-    for (const SystemChecks::Result& result : std::as_const(m_results))
+    for (int i = 0; i < m_results.size() && i < previous.size(); ++i)
     {
-        if (result.level != SystemChecks::Level::Ok)
+        const SystemChecks::Result& result = m_results[i];
+        // Logged once per change, not on every poll.
+        if (result.text != previous[i].text && result.level != SystemChecks::Level::Ok)
         {
             spdlog::info("System check: {}", result.text.toStdString());
         }
-    }
-    // A new problem shows the strip again even if it was dismissed.
-    for (int i = 0; i < m_results.size() && i < previous.size(); ++i)
-    {
-        if (m_results[i].level != previous[i].level && m_results[i].level != SystemChecks::Level::Ok)
+        // A new problem shows the strip again even if it was dismissed.
+        if (result.level != previous[i].level && result.level != SystemChecks::Level::Ok)
         {
             m_dismissed = false;
         }
