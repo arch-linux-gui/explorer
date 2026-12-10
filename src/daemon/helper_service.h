@@ -62,6 +62,9 @@ class HelperService : public QObject, protected QDBusContext
                 "    <method name=\"Upgrade\">\n"
                 "      <arg name=\"operationId\" type=\"s\" direction=\"out\"/>\n"
                 "    </method>\n"
+                "    <method name=\"RefreshKeyring\">\n"
+                "      <arg name=\"operationId\" type=\"s\" direction=\"out\"/>\n"
+                "    </method>\n"
                 "    <method name=\"InstallBuilt\">\n"
                 "      <arg name=\"packageFiles\" type=\"ah\" direction=\"in\"/>\n"
                 "      <arg name=\"asDeps\" type=\"b\" direction=\"in\"/>\n"
@@ -114,6 +117,9 @@ public slots:
     Q_SCRIPTABLE QString Remove(const QStringList& names, bool force);
     // pacman -Syu --noconfirm
     Q_SCRIPTABLE QString Upgrade();
+    // pacman -Sy --needed --noconfirm archlinux-keyring, then, only if that
+    // succeeded, pacman -Su --noconfirm: one operation (see keyring_refresh.h).
+    Q_SCRIPTABLE QString RefreshKeyring();
     // Copies each file into a private staging directory, checks it with
     // alpm_pkg_load, then pacman -U --noconfirm [--asdeps] -- staged files.
     Q_SCRIPTABLE QString InstallBuilt(const QList<QDBusUnixFileDescriptor>& packageFiles, bool asDeps);

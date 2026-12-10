@@ -16,6 +16,8 @@ add_library(helper_core STATIC
     helper_config.h
     keyring_setup.cpp
     keyring_setup.h
+    keyring_refresh.cpp
+    keyring_refresh.h
     output_buffer.cpp
     output_buffer.h
     pacman_output.cpp

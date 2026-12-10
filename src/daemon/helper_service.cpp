@@ -5,6 +5,7 @@
 #include "core/pacman_conf.h"
 #include "core/pacman_conf_edit.h"
 #include "helper_commands.h"
+#include "keyring_refresh.h"
 #include "polkit_authority.h"
 #include "pseudo_terminal.h"
 #include "staging.h"
@@ -169,6 +170,32 @@ QString HelperService::Upgrade()
                       }
                       beginOperation(request);
                       startPacman(HelperCommands::upgrade());
+                  });
+    return { };
+}
+
+QString HelperService::RefreshKeyring()
+{
+    if (m_operation)
+    {
+        sendErrorReply(QString::fromLatin1(HelperDBus::errorBusy), busyText());
+        return { };
+    }
+    // It installs and upgrades packages, like Upgrade.
+    authorizeThen(HelperDBus::actionManagePackages,
+                  [this](const QDBusMessage& request)
+                  {
+                      if (rejectIfBusy(request))
+                      {
+                          return;
+                      }
+                      beginOperation(request);
+                      // The -Su follows the -Sy in the same operation, so the
+                      // newer databases never stay behind with only the keyring
+                      // upgraded: no partial upgrade is left.
+                      startProcess(m_config.pacman,
+                                   KeyringRefresh::updateKeyring(),
+                                   [this]() { startPacman(KeyringRefresh::upgradeSystem()); });
                   });
     return { };
 }

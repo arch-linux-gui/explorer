@@ -734,6 +734,43 @@ TEST_CASE("A failing pacman reports the output tail", "[integration]")
     REQUIRE(finished.message.contains("exited with code 1"));
 }
 
+TEST_CASE("RefreshKeyring updates archlinux-keyring, then the whole system", "[integration]")
+{
+    HelperFixture f;
+    const QString id = f.client->start("RefreshKeyring");
+    const FinishedSignal finished = f.client->waitFinished(id);
+    REQUIRE(finished.success);
+    REQUIRE(
+        f.pacmanCalls()
+        == QList<QStringList> { { "-Sy", "--needed", "--noconfirm", "archlinux-keyring" }, { "-Su", "--noconfirm" } });
+    // Both runs' output belongs to the one operation.
+    REQUIRE(f.client->outputLines(id).size() == 4);
+    REQUIRE(f.polkit.requests.size() == 1);
+    REQUIRE(f.polkit.requests.first().actionId == HelperDBus::actionManagePackages);
+
+    SECTION("the system upgrade never runs when the keyring update fails")
+    {
+        writeFile(f.path("exitcode"), "1\n");
+        const FinishedSignal failed = f.client->waitFinished(f.client->start("RefreshKeyring"));
+        REQUIRE_FALSE(failed.success);
+        REQUIRE(failed.message.contains("pacman exited with code 1"));
+        REQUIRE(f.pacmanCalls().size() == 3);
+        REQUIRE(f.pacmanCalls().last() == QStringList { "-Sy", "--needed", "--noconfirm", "archlinux-keyring" });
+    }
+    SECTION("refused without authorization, and busy while another operation runs")
+    {
+        writeFile(f.path("hold"), "");
+        const QString held = f.client->start("Install", { names({ "vim" }), false });
+        REQUIRE(errorName(f.client->call("RefreshKeyring")) == HelperDBus::errorBusy);
+        QFile::remove(f.path("hold"));
+        REQUIRE(f.client->waitFinished(held).success);
+
+        f.polkit.mode = PolkitStub::Mode::Deny;
+        REQUIRE(errorName(f.client->call("RefreshKeyring")) == HelperDBus::errorNotAuthorized);
+        REQUIRE(f.pacmanCalls().size() == 3);
+    }
+}
+
 TEST_CASE("One operation at a time; Cancel sends SIGINT for the owner only", "[integration]")
 {
     HelperFixture f;
