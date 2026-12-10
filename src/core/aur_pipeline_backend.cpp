@@ -8,9 +8,13 @@
 
 #include <QFile>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QPointer>
+#include <QPromise>
 #include <QRegularExpression>
+#include <QThreadPool>
 #include <fcntl.h>
+#include <memory>
 #include <unistd.h>
 
 // ---------------------------------------------------------------------------
@@ -122,6 +126,28 @@ AurPipelineServices AurPipelineBackend::systemServices(AurHelper* aur)
     services.findSyncSatisfier
         = [](const QString& dependency) { return AlpmWrapper::instance().findSyncSatisfier(dependency); };
     services.refreshDatabases = []() { AlpmWrapper::instance().refreshDatabases(); };
+    services.findPendingUpdates = [aur](const AurPipelineServices::PendingUpdatesDone& done)
+    {
+        // libalpm off the GUI thread; the answer comes back on it.
+        auto promise = std::make_shared<QPromise<QVector<UpdateInfo>>>();
+        auto* watcher = new QFutureWatcher<QVector<UpdateInfo>>(aur);
+        connect(watcher,
+                &QFutureWatcher<QVector<UpdateInfo>>::finished,
+                watcher,
+                [watcher, done]()
+                {
+                    watcher->deleteLater();
+                    done(watcher->future().resultCount() > 0 ? watcher->result() : QVector<UpdateInfo> { });
+                });
+        watcher->setFuture(promise->future());
+        promise->start();
+        QThreadPool::globalInstance()->start(
+            [promise]()
+            {
+                promise->addResult(AlpmWrapper::instance().getAvailableUpdates());
+                promise->finish();
+            });
+    };
 
     services.lookupPackageBases = [aur](const QStringList& names, const AurPipelineServices::PackageBasesDone& done)
     {
@@ -236,6 +262,8 @@ bool AurPipelineBackend::begin()
     m_plan = { };
     m_planSummary.clear();
     m_reviewId = 0;
+    m_confirmationId = 0;
+    m_upgradeForDeps = false;
     m_request = 0;
     m_cancelRequest = 0;
     m_operationId.clear();
@@ -276,6 +304,11 @@ void AurPipelineBackend::finish(bool success, const QString& message)
         emit reviewWithdrawn(m_reviewId);
     }
     m_reviewId = 0;
+    if (m_state == State::ConfirmingUpgrade && m_confirmationId != 0)
+    {
+        emit upgradeConfirmationWithdrawn(m_confirmationId);
+    }
+    m_confirmationId = 0;
 
     // Jobs still waiting for their build hold no process; a running one is
     // stopped by its destructor.
@@ -364,6 +397,8 @@ void AurPipelineBackend::cancel()
         break;
     case State::CheckingUpdates:
     case State::Resolving:
+    case State::CheckingPendingUpdates:
+    case State::ConfirmingUpgrade:
     case State::Reviewing:
         finishCancelled();
         break;
@@ -774,7 +809,79 @@ void AurPipelineBackend::onPlanComplete()
         bases.append(step.pkgbase);
     }
     m_progress.planned(!m_plan.repoPackages.isEmpty(), bases);
+    checkPendingUpdates();
+}
+
+void AurPipelineBackend::checkPendingUpdates()
+{
+    // Nothing from the repositories, or Update All (pacman -Syu has just
+    // run): planAurDependencies would not ask, so skip the scan.
+    if (m_plan.repoPackages.isEmpty() || m_upgrading || !m_services.findPendingUpdates)
+    {
+        startReview(0);
+        return;
+    }
+    setState(State::CheckingPendingUpdates);
+    const quint64 generation = m_generation;
+    QPointer<AurPipelineBackend> self(this);
+    m_services.findPendingUpdates(
+        [self, generation](const QVector<UpdateInfo>& pending)
+        {
+            if (!self || self->m_generation != generation || self->m_state != State::CheckingPendingUpdates)
+            {
+                return;
+            }
+            self->onPendingUpdates(pending);
+        });
+}
+
+void AurPipelineBackend::onPendingUpdates(const QVector<UpdateInfo>& pending)
+{
+    const auto plan = PartialUpgrade::planAurDependencies(m_plan.repoPackages, pending, m_upgrading);
+    if (!plan.upgradeFirst)
+    {
+        startReview(0);
+        return;
+    }
+
+    setState(State::ConfirmingUpgrade);
+    AurUpgradeConfirmation confirmation;
+    confirmation.id = m_nextConfirmationId++;
+    confirmation.targets = m_targets;
+    confirmation.repoPackages = m_plan.repoPackages;
+    confirmation.plan = plan;
+    m_confirmationId = confirmation.id;
+    say(tr(">> Updates are pending: installing %1 from the repositories requires updating the system first. "
+           "Waiting for your answer\n")
+            .arg(m_plan.repoPackages.join(", ")));
+    emit upgradeConfirmationRequested(confirmation);
+}
+
+void AurPipelineBackend::acceptUpgrade(quint64 confirmationId)
+{
+    if (m_state != State::ConfirmingUpgrade || confirmationId == 0 || confirmationId != m_confirmationId)
+    {
+        return;
+    }
+    m_confirmationId = 0;
+    m_upgradeForDeps = true;
+    const QString note = tr("The system is updated first, in the same step as these dependencies (pacman -Syu).\n");
+    m_planSummary += note;
+    say(note);
     startReview(0);
+}
+
+void AurPipelineBackend::rejectUpgrade(quint64 confirmationId)
+{
+    if (m_state != State::ConfirmingUpgrade || confirmationId == 0 || confirmationId != m_confirmationId)
+    {
+        return;
+    }
+    m_confirmationId = 0;
+    finish(false,
+           tr("Cancelled: installing %1 needs packages from the repositories, which requires updating the system "
+              "first. Nothing was built or installed.")
+               .arg(m_targets.join(", ")));
 }
 
 // ---------------------------------------------------------------------------
@@ -848,9 +955,20 @@ void AurPipelineBackend::installRepoDeps()
         return;
     }
     setState(State::InstallingRepoDeps);
+    m_progress.installingRepoDependencies();
+    if (m_upgradeForDeps)
+    {
+        // Updates are pending: pacman -S from the newer databases alone would
+        // be a partial upgrade.
+        say(tr(">> Updating the system and installing dependencies from the repositories: %1 (pacman -Syu, "
+               "explorer-helper)\n")
+                .arg(m_plan.repoPackages.join(", ")));
+        reportProgress();
+        startHelper(m_helper->upgradeAndInstallDeps(m_plan.repoPackages), HelperStep::RepoDeps);
+        return;
+    }
     say(tr(">> Installing dependencies from the repositories: %1 (explorer-helper)\n")
             .arg(m_plan.repoPackages.join(", ")));
-    m_progress.installingRepoDependencies();
     reportProgress();
     startHelper(m_helper->install(m_plan.repoPackages, true), HelperStep::RepoDeps);
 }

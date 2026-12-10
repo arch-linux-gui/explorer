@@ -6,6 +6,7 @@
 #include "aur_dependency_plan.h"
 #include "aur_progress.h"
 #include "output_tail.h"
+#include "partial_upgrade.h"
 
 #include <QHash>
 #include <QSet>
@@ -29,6 +30,8 @@ struct AurPipelineServices
     using PackageBasesDone = std::function<void(const QHash<QString, QString>& pkgbaseByName, const QString& error)>;
     // Names of installed AUR packages with a newer version in the AUR.
     using UpdatesDone = std::function<void(const QStringList& names, const QString& error)>;
+    // The pending repository (and AUR) updates, as the update check finds them.
+    using PendingUpdatesDone = std::function<void(const QVector<UpdateInfo>& updates)>;
 
     // Dependency lookups, as for planAurBuild.
     std::function<bool(const QString& dependency)> isSatisfiedLocally;
@@ -38,6 +41,10 @@ struct AurPipelineServices
     // Asynchronous: `done` is called later, never from inside the call.
     std::function<void(const QStringList& names, const PackageBasesDone& done)> lookupPackageBases;
     std::function<void(const UpdatesDone& done)> findAurUpdates;
+    // Pending updates from the local sync databases against the installed
+    // packages (no download), off the GUI thread; asynchronous like
+    // lookupPackageBases. Unset: none are assumed.
+    std::function<void(const PendingUpdatesDone& done)> findPendingUpdates;
 
     AurBuildJobConfig buildJobConfig;
     QString arch = DefaultArch;
@@ -65,6 +72,22 @@ struct AurReview
     QString planSummary;
 };
 
+/**
+ * @brief The plan needs repository packages while repository updates are
+ * pending: installing them needs a system upgrade in the same operation.
+ */
+struct AurUpgradeConfirmation
+{
+    // Pass back to acceptUpgrade()/rejectUpgrade().
+    quint64 id = 0;
+    // The AUR packages being installed or updated.
+    QStringList targets;
+    // What the plan installs from the repositories.
+    QStringList repoPackages;
+    // The pending updates (upgradeFirst is set).
+    PartialUpgrade::RepoInstallPlan plan;
+};
+
 // Human-readable summary of a plan: repository dependencies and the AUR
 // bases in build order.
 [[nodiscard]] QString describeAurPlan(const AurDependencyPlan& plan);
@@ -87,12 +110,20 @@ struct AurReview
  *     needed base with an AurBuildJob (git clone/pull, read .SRCINFO; nothing
  *     from the AUR runs yet) and plan with planAurBuild(), repeating until the
  *     plan needs nothing more. Unresolvable dependencies end the operation.
- *  2. Reviewing: reviewRequested() for every base, in build order; the first
+ *  2. If the plan needs repository packages and repository updates are
+ *     pending (findPendingUpdates; PartialUpgrade::planAurDependencies),
+ *     installing them with pacman -S would be a partial upgrade:
+ *     ConfirmingUpgrade asks with upgradeConfirmationRequested(), before any
+ *     review. acceptUpgrade() continues, rejectUpgrade() ends the operation.
+ *     Not during upgradeAll(), which has just run pacman -Syu.
+ *  3. Reviewing: reviewRequested() for every base, in build order; the first
  *     review carries the plan summary. Nothing is installed or built until
  *     the GUI has called acceptReview() for all of them; rejectReview()
  *     ends the operation.
- *  3. InstallingRepoDeps: one helper Install(repoPackages, asDeps=true).
- *  4. For each base in order: re-check its dependencies, Building (makepkg
+ *  4. InstallingRepoDeps: one helper Install(repoPackages, asDeps=true), or,
+ *     after an accepted upgrade confirmation, UpgradeAndInstallDeps
+ *     (pacman -Syu --needed -- repoPackages, then -D --asdeps).
+ *  5. For each base in order: re-check its dependencies, Building (makepkg
  *     as the user, no -s), then InstallingBuilt: InstallBuilt(open files of
  *     the wanted packages, asDeps = step.asDependency).
  * upgradeAll() runs the helper Upgrade() first, then the same steps for the
@@ -118,6 +149,8 @@ public:
         CheckingUpdates,
         Resolving,
         Fetching,
+        CheckingPendingUpdates,
+        ConfirmingUpgrade,
         Reviewing,
         InstallingRepoDeps,
         Building,
@@ -144,11 +177,18 @@ public:
     // Answers the pending review with this id; other ids are ignored.
     void acceptReview(quint64 reviewId);
     void rejectReview(quint64 reviewId);
+    // Answers the pending upgrade confirmation with this id ("Update and
+    // Install" or Cancel); other ids are ignored.
+    void acceptUpgrade(quint64 confirmationId);
+    void rejectUpgrade(quint64 confirmationId);
 
 signals:
     void reviewRequested(const AurReview& review);
     // The pending review is void (the operation was cancelled): close it.
     void reviewWithdrawn(quint64 reviewId);
+    void upgradeConfirmationRequested(const AurUpgradeConfirmation& confirmation);
+    // The pending confirmation is void (the operation was cancelled).
+    void upgradeConfirmationWithdrawn(quint64 confirmationId);
     void stateChanged(AurPipelineBackend::State state);
 
 private:
@@ -192,6 +232,8 @@ private:
     std::optional<SrcInfo> cachedSrcInfo(const QString& name);
     void fetchNext();
     void onPlanComplete();
+    void checkPendingUpdates();
+    void onPendingUpdates(const QVector<UpdateInfo>& pending);
     void startReview(int index);
     void installRepoDeps();
     void startBuild(int index);
@@ -220,6 +262,12 @@ private:
     AurBuildJob* m_currentJob = nullptr;
     AurDependencyPlan m_plan;
     QString m_planSummary;
+
+    // Upgrade confirmation
+    quint64 m_nextConfirmationId = 1;
+    quint64 m_confirmationId = 0;
+    // Install the repository packages with UpgradeAndInstallDeps.
+    bool m_upgradeForDeps = false;
 
     // Reviewing and building
     quint64 m_nextReviewId = 1;
