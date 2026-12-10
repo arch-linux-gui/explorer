@@ -48,6 +48,7 @@ add_executable(explorer_helper_tests
     test_output_buffer.cpp
     test_pacman_output.cpp
     test_proc_scan.cpp
+    test_pseudo_terminal.cpp
     test_staging.cpp
 )
 

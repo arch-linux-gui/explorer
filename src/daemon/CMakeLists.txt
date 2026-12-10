@@ -20,6 +20,8 @@ add_library(helper_core STATIC
     pacman_output.h
     proc_scan.cpp
     proc_scan.h
+    pseudo_terminal.cpp
+    pseudo_terminal.h
     staging.cpp
     staging.h
 )
