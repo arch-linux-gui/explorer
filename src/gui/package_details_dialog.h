@@ -5,6 +5,7 @@
 #include "../core/package_commands.h"
 #include "../core/progress_tracker.h"
 #include "../utils/types.h"
+#include "operation_log_view.h"
 #include <QDialog>
 #include <QFutureWatcher>
 #include <QLabel>
@@ -74,7 +75,7 @@ private:
     QWidget* m_progressWidget = nullptr;
 
     // Log viewer (Qt parent-child managed)
-    QTextEdit* m_logViewer = nullptr;
+    OperationLogView* m_logViewer = nullptr;
     QPushButton* m_toggleLogButton = nullptr;
     QWidget* m_logWidget = nullptr;
     bool m_logVisible = false;

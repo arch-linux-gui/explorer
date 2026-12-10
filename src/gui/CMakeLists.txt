@@ -28,6 +28,8 @@ add_library(gui STATIC
     failure_explanation.h
     package_grid.cpp
     package_grid.h
+    operation_log_view.cpp
+    operation_log_view.h
     partial_upgrade_prompt.cpp
     partial_upgrade_prompt.h
     pkgbuild_review_dialog.cpp

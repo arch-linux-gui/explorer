@@ -120,7 +120,7 @@ UpdatesWidget::UpdatesWidget(QWidget* parent)
     , m_progressLabel(new QLabel(this))
     , m_toggleLogButton(new QPushButton("Show Logs", this))
     , m_logWidget(new QWidget(this))
-    , m_logViewer(new QTextEdit(this))
+    , m_logViewer(new OperationLogView(this))
     , m_repoScanWatcher(new QFutureWatcher<RepoScan>(this))
     , m_aurHelper(new AurHelper(this))
 {
@@ -240,9 +240,7 @@ void UpdatesWidget::setupUi()
     logLayout->setContentsMargins(20, 0, 20, 20);
     logLayout->setSpacing(8);
 
-    m_logViewer->setReadOnly(true);
-    m_logViewer->setMaximumHeight(200);
-    m_logViewer->setObjectName("log-viewer");
+    m_logViewer->setMaximumLogHeight(200);
     logLayout->addWidget(m_logViewer);
 
     m_logWidget->hide();
@@ -560,11 +558,6 @@ void UpdatesWidget::onOperationOutput(const QString& output)
 {
     m_failureExplanation->addOutput(output);
     appendPlainText(m_logViewer, output);
-
-    // Auto-scroll to bottom
-    auto cursor = m_logViewer->textCursor();
-    cursor.movePosition(QTextCursor::End);
-    m_logViewer->setTextCursor(cursor);
 
     // AUR pipeline stages become the status text.
     if (m_progress.onOutput(output))

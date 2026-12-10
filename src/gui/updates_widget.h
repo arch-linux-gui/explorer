@@ -5,6 +5,7 @@
 #include "../core/operation_progress.h"
 #include "../core/progress_tracker.h"
 #include "../utils/types.h"
+#include "operation_log_view.h"
 #include <QFutureWatcher>
 #include <QLabel>
 #include <QLineEdit>
@@ -83,7 +84,7 @@ private:
     QLabel* m_progressLabel = nullptr;
     QPushButton* m_toggleLogButton = nullptr;
     QWidget* m_logWidget = nullptr;
-    QTextEdit* m_logViewer = nullptr;
+    OperationLogView* m_logViewer = nullptr;
     bool m_logVisible = false;
     // Why the last operation failed, above the log.
     FailureExplanation* m_failureExplanation = nullptr;

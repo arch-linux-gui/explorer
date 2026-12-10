@@ -87,7 +87,7 @@ QLabel[class="repo-badge"] {
 
 /* ---- Monospace panels ---- */
 
-QTextEdit#log-viewer, QTextEdit#details-text-area {
+QTextEdit#log-viewer, QPlainTextEdit#log-viewer, QTextEdit#details-text-area {
     background-color: #191919;
     border: 1px solid #2d2d2d;
     border-radius: 8px;

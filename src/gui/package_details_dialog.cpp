@@ -51,7 +51,7 @@ PackageDetailsDialog::PackageDetailsDialog(const PackageInfo& info, QWidget* par
     , m_progressBar(new QProgressBar(this))
     , m_progressLabel(new QLabel(this))
     , m_progressWidget(new QWidget(this))
-    , m_logViewer(new QTextEdit(this))
+    , m_logViewer(new OperationLogView(this))
     , m_toggleLogButton(new QPushButton("Show Logs", this))
     , m_logWidget(new QWidget(this))
     , m_updatesWatcher(new QFutureWatcher<QVector<UpdateInfo>>(this))
@@ -433,9 +433,7 @@ void PackageDetailsDialog::setupUi()
     logLayout->setContentsMargins(20, 0, 20, 20);
     logLayout->setSpacing(8);
 
-    m_logViewer->setReadOnly(true);
-    m_logViewer->setMaximumHeight(200);
-    m_logViewer->setObjectName("log-viewer");
+    m_logViewer->setMaximumLogHeight(200);
     logLayout->addWidget(m_logViewer);
 
     m_logWidget->hide();
@@ -692,11 +690,6 @@ void PackageDetailsDialog::onOperationOutput(const QString& output)
 
     // Add to log viewer
     appendPlainText(m_logViewer, output.trimmed());
-
-    // Auto-scroll to bottom
-    QTextCursor cursor = m_logViewer->textCursor();
-    cursor.movePosition(QTextCursor::End);
-    m_logViewer->setTextCursor(cursor);
 
     // AUR pipeline stages become the status text.
     if (m_progress.onOutput(output))
