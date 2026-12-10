@@ -332,6 +332,52 @@ bool HelperService::RemoveStaleLock()
     return false;
 }
 
+QString HelperService::InitializeKeyring()
+{
+    if (m_operation)
+    {
+        sendErrorReply(QString::fromLatin1(HelperDBus::errorBusy), busyText());
+        return { };
+    }
+    authorizeThen(HelperDBus::actionManagePackages,
+                  [this](const QDBusMessage& request)
+                  {
+                      if (rejectIfBusy(request))
+                      {
+                          return;
+                      }
+                      // Counted like an authorization: the helper must not
+                      // exit while systemd is being asked.
+                      ++m_pendingAuthorizations;
+                      updateIdleTimer();
+                      SystemdUnit::queryState(
+                          m_bus,
+                          QString::fromLatin1(SystemdUnit::pacmanInit),
+                          this,
+                          [this, request](SystemdUnit::State pacmanInit)
+                          {
+                              --m_pendingAuthorizations;
+                              updateIdleTimer();
+                              if (rejectIfBusy(request))
+                              {
+                                  return;
+                              }
+                              const QString lock = QDir(dbPath()).filePath(QStringLiteral("db.lck"));
+                              const QString refusal = KeyringSetup::refusal(
+                                  QFileInfo(lock).exists() || QFileInfo(lock).isSymLink(), pacmanInit);
+                              if (!refusal.isEmpty())
+                              {
+                                  spdlog::info("InitializeKeyring refused: {}", refusal.toStdString());
+                                  replyError(request, HelperDBus::errorFailed, refusal);
+                                  return;
+                              }
+                              beginOperation(request);
+                              runKeyringSetup(KeyringSetup::steps());
+                          });
+                  });
+    return { };
+}
+
 // ---------------------------------------------------------------------------
 // Requests
 // ---------------------------------------------------------------------------
@@ -544,6 +590,21 @@ void HelperService::runChaoticAurSetup(QList<ChaoticAur::Step> steps)
             }
             runChaoticAurSetup(steps);
         },
+        step.failure);
+}
+
+void HelperService::runKeyringSetup(QList<KeyringSetup::Step> steps)
+{
+    if (steps.isEmpty())
+    {
+        finishOperation(true);
+        return;
+    }
+    const KeyringSetup::Step step = steps.takeFirst();
+    startProcess(
+        m_config.pacmanKey,
+        step.arguments,
+        [this, steps = std::move(steps)]() { runKeyringSetup(steps); },
         step.failure);
 }
 

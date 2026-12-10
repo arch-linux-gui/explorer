@@ -128,6 +128,11 @@ HelperClient::RequestId HelperClient::removeStaleLock()
     return call(QStringLiteral("RemoveStaleLock"), { }, ReplyKind::Bool);
 }
 
+HelperClient::RequestId HelperClient::initializeKeyring()
+{
+    return call(QStringLiteral("InitializeKeyring"), { }, ReplyKind::OperationId);
+}
+
 HelperClient::RequestId HelperClient::call(const QString& method, const QVariantList& arguments, ReplyKind kind)
 {
     const RequestId request = m_nextRequest++;

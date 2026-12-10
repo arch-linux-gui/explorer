@@ -23,6 +23,7 @@
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
 #include <QDBusMetaType>
+#include <QDBusObjectPath>
 #include <QDBusPendingCall>
 #include <QDBusUnixFileDescriptor>
 #include <QDBusVirtualObject>
@@ -260,6 +261,67 @@ private:
     }
 
     QList<QDBusMessage> m_held;
+};
+
+// Stands in for systemd's Manager.GetUnit and the unit's Properties.GetAll,
+// for one unit, on its own connection named org.freedesktop.systemd1.
+class SystemdStub : public QDBusVirtualObject
+{
+public:
+    SystemdStub(const QString& unit, const QString& activeState)
+        : m_unit(unit)
+        , m_activeState(activeState)
+        , m_connection(QDBusConnection::connectToBus(QDBusConnection::SessionBus, "systemd-stub"))
+    {
+        REQUIRE(m_connection.isConnected());
+        REQUIRE(m_connection.registerVirtualObject(managerPath, this, QDBusConnection::SubPath));
+        REQUIRE(m_connection.registerService("org.freedesktop.systemd1"));
+    }
+
+    SystemdStub(const SystemdStub&) = delete;
+    SystemdStub& operator=(const SystemdStub&) = delete;
+
+    ~SystemdStub() override
+    {
+        m_connection.unregisterService("org.freedesktop.systemd1");
+        m_connection.unregisterObject(managerPath, QDBusConnection::UnregisterTree);
+        QDBusConnection::disconnectFromBus("systemd-stub");
+    }
+
+    QString introspect(const QString&) const override { return { }; }
+
+    bool handleMessage(const QDBusMessage& message, const QDBusConnection& connection) override
+    {
+        if (message.path() == managerPath && message.member() == "GetUnit")
+        {
+            ++getUnitCalls;
+            if (message.arguments().value(0).toString() != m_unit)
+            {
+                connection.send(message.createErrorReply("org.freedesktop.systemd1.NoSuchUnit", "not loaded"));
+                return true;
+            }
+            connection.send(message.createReply(QVariant::fromValue(QDBusObjectPath(unitPath))));
+            return true;
+        }
+        if (message.path() == unitPath && message.member() == "GetAll"
+            && message.arguments().value(0).toString() == "org.freedesktop.systemd1.Unit")
+        {
+            const QVariantMap properties { { "ActiveState", m_activeState }, { "Id", m_unit } };
+            connection.send(message.createReply(QVariant::fromValue(properties)));
+            return true;
+        }
+        return false;
+    }
+
+    int getUnitCalls = 0;
+
+private:
+    static constexpr char managerPath[] = "/org/freedesktop/systemd1";
+    static constexpr char unitPath[] = "/org/freedesktop/systemd1/unit/stub_2eservice";
+
+    QString m_unit;
+    QString m_activeState;
+    QDBusConnection m_connection;
 };
 
 // ---------------------------------------------------------------------------
@@ -886,6 +948,63 @@ TEST_CASE("RemoveStaleLock only removes the lock when no pacman runs", "[integra
     REQUIRE_FALSE(QFile::exists(lock));
 }
 
+TEST_CASE("InitializeKeyring runs pacman-key --init, then --populate", "[integration]")
+{
+    HelperFixture f;
+    const QString id = f.client->start("InitializeKeyring");
+    const FinishedSignal finished = f.client->waitFinished(id);
+    INFO(finished.message.toStdString());
+    REQUIRE(finished.success);
+    REQUIRE(f.pacmanKeyCalls() == QList<QStringList> { { "--init" }, { "--populate" } });
+    REQUIRE(f.pacmanCalls().isEmpty());
+    REQUIRE(f.polkit.requests.size() == 1);
+    REQUIRE(f.polkit.requests.first().actionId == HelperDBus::actionManagePackages);
+
+    SECTION("a failed --init stops before --populate")
+    {
+        writeFile(f.path("keyexitcode"), "1");
+        const QString failedId = f.client->start("InitializeKeyring");
+        const FinishedSignal failed = f.client->waitFinished(failedId);
+        REQUIRE_FALSE(failed.success);
+        REQUIRE(failed.message.contains("pacman-key --init failed"));
+        REQUIRE(f.pacmanKeyCalls().size() == 3);
+        REQUIRE(f.pacmanKeyCalls().last() == QStringList { "--init" });
+    }
+}
+
+TEST_CASE("InitializeKeyring is refused while db.lck exists or pacman-init.service runs", "[integration]")
+{
+    HelperFixture f;
+
+    SECTION("lock")
+    {
+        writeFile(f.path("db/db.lck"), "");
+        const QDBusMessage reply = f.client->call("InitializeKeyring");
+        REQUIRE(errorName(reply) == HelperDBus::errorFailed);
+        REQUIRE(reply.errorMessage().contains("locked"));
+        REQUIRE(f.pacmanKeyCalls().isEmpty());
+    }
+
+    SECTION("pacman-init.service starting")
+    {
+        SystemdStub systemd("pacman-init.service", "activating");
+        const QDBusMessage reply = f.client->call("InitializeKeyring");
+        REQUIRE(errorName(reply) == HelperDBus::errorFailed);
+        REQUIRE(reply.errorMessage().contains("pacman-init.service"));
+        REQUIRE(systemd.getUnitCalls == 1);
+        REQUIRE(f.pacmanKeyCalls().isEmpty());
+    }
+
+    SECTION("pacman-init.service finished")
+    {
+        SystemdStub systemd("pacman-init.service", "active");
+        const QString id = f.client->start("InitializeKeyring");
+        REQUIRE(f.client->waitFinished(id).success);
+        REQUIRE(systemd.getUnitCalls == 1);
+        REQUIRE(f.pacmanKeyCalls().size() == 2);
+    }
+}
+
 TEST_CASE("The helper exits when idle", "[integration]")
 {
     // A separate instance with a short idle timeout: nothing else may own the
@@ -1136,6 +1255,22 @@ TEST_CASE("HelperClient: repositories and the stale lock", "[integration][helper
     const auto noLock = client.removeStaleLock();
     REQUIRE(waitUntil([&events, noLock]() { return events.lockResults.contains(noLock); }));
     REQUIRE_FALSE(events.lockResults.value(noLock));
+}
+
+TEST_CASE("HelperClient: initializeKeyring is an operation, refused while locked", "[integration][helper_client]")
+{
+    HelperFixture f;
+    HelperClient client(f.client->connection());
+    ClientEvents events(client);
+
+    REQUIRE(events.waitFinished(events.waitStarted(client.initializeKeyring())).success);
+    REQUIRE(f.pacmanKeyCalls() == QList<QStringList> { { "--init" }, { "--populate" } });
+
+    writeFile(f.path("db/db.lck"), "");
+    const auto refused = client.initializeKeyring();
+    REQUIRE(events.waitFailed(refused) == HelperClient::RequestError::Failed);
+    REQUIRE(events.failureText.value(refused).contains("locked"));
+    REQUIRE(f.pacmanKeyCalls().size() == 2);
 }
 
 TEST_CASE("HelperClient: InstallBuilt passes package files", "[integration][helper_client]")

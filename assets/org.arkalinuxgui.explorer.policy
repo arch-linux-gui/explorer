@@ -7,7 +7,9 @@
   <vendor_url>https://arkalinuxgui.org/</vendor_url>
   <icon_name>system-software-install</icon_name>
 
-  <!-- Install, Remove, Upgrade, InstallBuilt, Cancel, RemoveStaleLock -->
+  <!-- Install, Remove, Upgrade, InstallBuilt, Cancel, RemoveStaleLock,
+       InitializeKeyring (sets up only the keys of keyring packages already
+       installed, what pacman-init.service does) -->
   <action id="org.arkalinuxgui.explorer.manage-packages">
     <description>Manage software packages</description>
     <message>Authentication is required to install, remove, or update software</message>

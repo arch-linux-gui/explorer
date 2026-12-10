@@ -3,6 +3,7 @@
 
 #include "chaotic_aur.h"
 #include "helper_config.h"
+#include "keyring_setup.h"
 #include "output_buffer.h"
 #include "pacman_output.h"
 
@@ -77,6 +78,9 @@ class HelperService : public QObject, protected QDBusContext
                 "    <method name=\"RemoveStaleLock\">\n"
                 "      <arg name=\"removed\" type=\"b\" direction=\"out\"/>\n"
                 "    </method>\n"
+                "    <method name=\"InitializeKeyring\">\n"
+                "      <arg name=\"operationId\" type=\"s\" direction=\"out\"/>\n"
+                "    </method>\n"
                 "    <signal name=\"OperationOutput\">\n"
                 "      <arg name=\"operationId\" type=\"s\"/>\n"
                 "      <arg name=\"line\" type=\"s\"/>\n"
@@ -125,6 +129,11 @@ public slots:
     // Removes <DBPath>/db.lck if it is a regular file and no pacman process
     // is running (see stale_lock.h).
     Q_SCRIPTABLE bool RemoveStaleLock();
+    // pacman-key --init, then pacman-key --populate (see keyring_setup.h),
+    // for a missing pacman keyring. Refused with Error.Failed while
+    // pacman-init.service is starting or queued (asked over D-Bus) or while
+    // db.lck exists.
+    Q_SCRIPTABLE QString InitializeKeyring();
 
 private:
     struct Operation;
@@ -152,6 +161,9 @@ private:
     // Runs the Chaotic-AUR setup steps one after another, then enables
     // [chaotic-aur]; stops at the first failure.
     void runChaoticAurSetup(QList<ChaoticAur::Step> steps);
+    // Runs the keyring setup steps one after another; stops at the first
+    // failure.
+    void runKeyringSetup(QList<KeyringSetup::Step> steps);
     void onPacmanOutput();
     void onTerminalOutput();
     void handleTerminalUpdate(const PacmanOutput::Update& update);

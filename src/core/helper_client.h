@@ -78,6 +78,10 @@ public:
     // Removes pacman's db.lck if no pacman process is running; reports
     // staleLockChecked(request, removed).
     RequestId removeStaleLock();
+    // pacman-key --init and --populate, for a missing pacman keyring. An
+    // operation like install(); refused (requestFailed) while
+    // pacman-init.service is still running or pacman's database is locked.
+    RequestId initializeKeyring();
 
     // True while an operation started by this object has not finished.
     [[nodiscard]] bool hasActiveOperation() const { return !m_activeOperations.isEmpty(); }
