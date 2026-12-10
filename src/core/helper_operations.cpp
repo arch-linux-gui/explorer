@@ -34,6 +34,11 @@ HelperOperations::RequestId HelperClientOperations::install(const QStringList& n
     return m_client->install(names, asDeps);
 }
 
+HelperOperations::RequestId HelperClientOperations::upgradeAndInstallDeps(const QStringList& names)
+{
+    return m_client->upgradeAndInstallDeps(names);
+}
+
 HelperOperations::RequestId HelperClientOperations::installBuilt(const QList<QDBusUnixFileDescriptor>& packageFiles,
                                                                  bool asDeps)
 {

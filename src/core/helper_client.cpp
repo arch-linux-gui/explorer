@@ -118,6 +118,11 @@ HelperClient::RequestId HelperClient::upgradeAndInstall(const QStringList& names
     return call(QStringLiteral("UpgradeAndInstall"), { names }, ReplyKind::OperationId);
 }
 
+HelperClient::RequestId HelperClient::upgradeAndInstallDeps(const QStringList& names)
+{
+    return call(QStringLiteral("UpgradeAndInstallDeps"), { names }, ReplyKind::OperationId);
+}
+
 HelperClient::RequestId HelperClient::installBuilt(const QList<QDBusUnixFileDescriptor>& packageFiles, bool asDeps)
 {
     return call(QStringLiteral("InstallBuilt"), { QVariant::fromValue(packageFiles), asDeps }, ReplyKind::OperationId);

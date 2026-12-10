@@ -64,6 +64,10 @@ public:
     {
         return start(QStringLiteral("install%1 %2").arg(asDeps ? " --asdeps" : "", names.join(' ')), names);
     }
+    RequestId upgradeAndInstallDeps(const QStringList& names) override
+    {
+        return start(QStringLiteral("upgradeAndInstallDeps %1").arg(names.join(' ')), names);
+    }
     RequestId installBuilt(const QList<QDBusUnixFileDescriptor>& files, bool asDeps) override
     {
         QStringList fileNames;

@@ -13,6 +13,7 @@ TEST_CASE("HelperCommands builds pacman argv with -- before targets", "[helper_c
     REQUIRE(HelperCommands::upgrade() == QStringList { "-Syu", "--noconfirm" });
     REQUIRE(HelperCommands::upgradeAndInstall({ "firefox" })
             == QStringList { "-Syu", "--noconfirm", "--needed", "--", "firefox" });
+    REQUIRE(HelperCommands::markAsDependencies({ "a", "b" }) == QStringList { "-D", "--asdeps", "--", "a", "b" });
     REQUIRE(HelperCommands::installFiles({ "/s/package-1.pkg.tar" }, true)
             == QStringList { "-U", "--noconfirm", "--asdeps", "--", "/s/package-1.pkg.tar" });
 }

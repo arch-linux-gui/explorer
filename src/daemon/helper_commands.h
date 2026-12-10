@@ -22,6 +22,11 @@ namespace HelperCommands
 // -Syu --needed -- names: one transaction that brings the system up to date
 // and installs the targets from the new databases.
 [[nodiscard]] QStringList upgradeAndInstall(const QStringList& names);
+// -D --asdeps -- names: the second run of UpgradeAndInstallDeps, after
+// upgradeAndInstall(names) succeeded. Not --asdeps on the -Syu itself: pacman
+// applies it to every package of the transaction, so each upgraded package
+// would be marked as a dependency (and later be removable as an orphan).
+[[nodiscard]] QStringList markAsDependencies(const QStringList& names);
 [[nodiscard]] QStringList installFiles(const QStringList& files, bool asDeps);
 
 // Repositories SetRepositoryEnabled accepts, and the lines written below the

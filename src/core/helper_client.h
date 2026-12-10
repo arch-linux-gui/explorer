@@ -70,6 +70,10 @@ public:
     RequestId refreshKeyring();
     // pacman -Syu --needed -- names, one transaction (helper 0.5 or later).
     RequestId upgradeAndInstall(const QStringList& names);
+    // pacman -Syu --needed -- names, then pacman -D --asdeps -- names: one
+    // operation (helper 0.5 or later), for dependencies while updates are
+    // pending.
+    RequestId upgradeAndInstallDeps(const QStringList& names);
     // pacman -U of packages built by the user, passed as open files.
     RequestId installBuilt(const QList<QDBusUnixFileDescriptor>& packageFiles, bool asDeps = false);
     // "multilib", "chaotic-aur", "alg-repo" or "alg-settings". Enabling

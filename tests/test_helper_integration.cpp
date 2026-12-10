@@ -1204,6 +1204,51 @@ TEST_CASE("UpgradeAndInstall runs one pacman -Syu --needed -- names transaction"
     REQUIRE(f.polkit.requests.last().actionId == HelperDBus::actionManagePackages);
 }
 
+TEST_CASE("UpgradeAndInstallDeps upgrades with the dependencies, then marks only them as dependencies", "[integration]")
+{
+    HelperFixture f;
+    REQUIRE(errorName(f.client->call("UpgradeAndInstallDeps", { names({ "--asexplicit" }) }))
+            == HelperDBus::errorInvalidArgument);
+    REQUIRE(errorName(f.client->call("UpgradeAndInstallDeps", { names({ }) })) == HelperDBus::errorInvalidArgument);
+    REQUIRE(f.pacmanCalls().isEmpty());
+
+    HelperClient client(f.client->connection());
+    ClientEvents events(client);
+    const QString id = events.waitStarted(client.upgradeAndInstallDeps({ "cmake", "vim" }));
+    REQUIRE(events.waitFinished(id).success);
+    // No --asdeps on the -Syu: pacman would apply it to every upgraded package.
+    REQUIRE(f.pacmanCalls()
+            == QList<QStringList> { { "-Syu", "--noconfirm", "--needed", "--", "cmake", "vim" },
+                                    { "-D", "--asdeps", "--", "cmake", "vim" } });
+    // Both runs' output belongs to the one operation.
+    REQUIRE(events.lines(id).size() == 4);
+    REQUIRE(f.polkit.requests.size() == 1);
+    REQUIRE(f.polkit.requests.last().actionId == HelperDBus::actionManagePackages);
+
+    SECTION("nothing is marked when the upgrade fails")
+    {
+        writeFile(f.path("exitcode"), "1\n");
+        const FinishedSignal failed = events.waitFinished(events.waitStarted(client.upgradeAndInstallDeps({ "vim" })));
+        REQUIRE_FALSE(failed.success);
+        REQUIRE(failed.message.contains("exited with code 1"));
+        REQUIRE(f.pacmanCalls().size() == 3);
+        REQUIRE(f.pacmanCalls().last() == QStringList { "-Syu", "--noconfirm", "--needed", "--", "vim" });
+    }
+    SECTION("refused without authorization, and busy while another operation runs")
+    {
+        writeFile(f.path("hold"), "");
+        const QString held = f.client->start("Install", { names({ "vim" }), false });
+        REQUIRE(errorName(f.client->call("UpgradeAndInstallDeps", { names({ "vim" }) })) == HelperDBus::errorBusy);
+        QFile::remove(f.path("hold"));
+        REQUIRE(f.client->waitFinished(held).success);
+
+        f.polkit.mode = PolkitStub::Mode::Deny;
+        REQUIRE(errorName(f.client->call("UpgradeAndInstallDeps", { names({ "vim" }) }))
+                == HelperDBus::errorNotAuthorized);
+        REQUIRE(f.pacmanCalls().size() == 3);
+    }
+}
+
 TEST_CASE("HelperClient: install, remove and upgrade report output and results", "[integration][helper_client]")
 {
     HelperFixture f;

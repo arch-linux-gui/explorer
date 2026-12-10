@@ -36,6 +36,8 @@ public:
 
     // pacman -S [--asdeps] -- names
     virtual RequestId install(const QStringList& names, bool asDeps) = 0;
+    // pacman -Syu --needed -- names, then pacman -D --asdeps -- names
+    virtual RequestId upgradeAndInstallDeps(const QStringList& names) = 0;
     // pacman -U [--asdeps] of the given open package files
     virtual RequestId installBuilt(const QList<QDBusUnixFileDescriptor>& packageFiles, bool asDeps) = 0;
     // pacman -Syu
@@ -65,6 +67,7 @@ public:
     ~HelperClientOperations() override = default;
 
     RequestId install(const QStringList& names, bool asDeps) override;
+    RequestId upgradeAndInstallDeps(const QStringList& names) override;
     RequestId installBuilt(const QList<QDBusUnixFileDescriptor>& packageFiles, bool asDeps) override;
     RequestId upgrade() override;
     RequestId cancel(const QString& operationId) override;

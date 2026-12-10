@@ -55,6 +55,11 @@ QStringList upgradeAndInstall(const QStringList& names)
     + names;
 }
 
+QStringList markAsDependencies(const QStringList& names)
+{
+    return QStringList { QStringLiteral("-D"), QStringLiteral("--asdeps"), QStringLiteral("--") } + names;
+}
+
 QStringList installFiles(const QStringList& files, bool asDeps)
 {
     QStringList args { QStringLiteral("-U"), QStringLiteral("--noconfirm") };

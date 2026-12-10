@@ -69,6 +69,10 @@ class HelperService : public QObject, protected QDBusContext
                 "      <arg name=\"names\" type=\"as\" direction=\"in\"/>\n"
                 "      <arg name=\"operationId\" type=\"s\" direction=\"out\"/>\n"
                 "    </method>\n"
+                "    <method name=\"UpgradeAndInstallDeps\">\n"
+                "      <arg name=\"names\" type=\"as\" direction=\"in\"/>\n"
+                "      <arg name=\"operationId\" type=\"s\" direction=\"out\"/>\n"
+                "    </method>\n"
                 "    <method name=\"InstallBuilt\">\n"
                 "      <arg name=\"packageFiles\" type=\"ah\" direction=\"in\"/>\n"
                 "      <arg name=\"asDeps\" type=\"b\" direction=\"in\"/>\n"
@@ -127,6 +131,12 @@ public slots:
     // pacman -Syu --noconfirm --needed -- names (added in 0.5): installing
     // a package while updates are pending, without a partial upgrade.
     Q_SCRIPTABLE QString UpgradeAndInstall(const QStringList& names);
+    // pacman -Syu --noconfirm --needed -- names, then, only if that
+    // succeeded, pacman -D --asdeps -- names: one operation (added in 0.5).
+    // The AUR pipeline's repository dependencies while updates are pending.
+    // The packages change in the one -Syu transaction; -D only sets the
+    // install reason of the named packages (see HelperCommands).
+    Q_SCRIPTABLE QString UpgradeAndInstallDeps(const QStringList& names);
     // Copies each file into a private staging directory, checks it with
     // alpm_pkg_load, then pacman -U --noconfirm [--asdeps] -- staged files.
     Q_SCRIPTABLE QString InstallBuilt(const QList<QDBusUnixFileDescriptor>& packageFiles, bool asDeps);
