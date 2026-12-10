@@ -5,6 +5,7 @@
 #include "../utils/logging.h"
 #include "home_widget.h"
 #include "installed_widget.h"
+#include "partial_upgrade_prompt.h"
 #include "pkgbuild_review_dialog.h"
 #include "search_widget.h"
 #include "settings_widget.h"
@@ -139,7 +140,52 @@ void MainWindow::setupAurBackend()
                     m_reviewDialog->close();
                 }
             });
+    connect(backend, &AurPipelineBackend::upgradeConfirmationRequested, this, &MainWindow::showUpgradeConfirmation);
+    connect(backend,
+            &AurPipelineBackend::upgradeConfirmationWithdrawn,
+            this,
+            [this](quint64 /*confirmationId*/)
+            {
+                if (m_upgradeConfirmation)
+                {
+                    m_upgradeConfirmation->disconnect(this);
+                    m_upgradeConfirmation->close();
+                }
+            });
     PackageManager::instance().setAurBackend(backend);
+}
+
+void MainWindow::showUpgradeConfirmation(const AurUpgradeConfirmation& confirmation)
+{
+    if (m_upgradeConfirmation)
+    {
+        m_upgradeConfirmation->disconnect(this);
+        m_upgradeConfirmation->close();
+    }
+
+    // On top of the dialog that started the operation (package details).
+    QWidget* parent = QApplication::activeModalWidget();
+    const quint64 id = confirmation.id;
+    m_upgradeConfirmation = openUpdateBeforeAurInstall(parent ? parent : this,
+                                                       confirmation.targets,
+                                                       confirmation.repoPackages,
+                                                       confirmation.plan,
+                                                       this,
+                                                       [this, id](bool accepted)
+                                                       {
+                                                           if (!m_aurBackend)
+                                                           {
+                                                               return;
+                                                           }
+                                                           if (accepted)
+                                                           {
+                                                               m_aurBackend->acceptUpgrade(id);
+                                                           }
+                                                           else
+                                                           {
+                                                               m_aurBackend->rejectUpgrade(id);
+                                                           }
+                                                       });
 }
 
 void MainWindow::showPkgbuildReview(const AurReview& review)

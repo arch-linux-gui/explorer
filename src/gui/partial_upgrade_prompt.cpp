@@ -71,3 +71,43 @@ bool askToUpdateSystemFor(QWidget* parent, const QString& packageName, const Par
     box.exec();
     return box.clickedButton() == updateButton;
 }
+
+QMessageBox* openUpdateBeforeAurInstall(QWidget* parent,
+                                        const QStringList& aurPackages,
+                                        const QStringList& repoPackages,
+                                        const PartialUpgrade::RepoInstallPlan& plan,
+                                        QObject* context,
+                                        const std::function<void(bool)>& answered)
+{
+    const QString size = describeSize(plan.pendingUpdates.size(), plan.downloadSize);
+    const QString aur = aurPackages.join(QStringLiteral(", "));
+    const QString needed = repoPackages.size() == 1
+        ? tr("1 package")
+        : QCoreApplication::translate("PartialUpgradePrompt", "%1 packages").arg(repoPackages.size());
+
+    auto* box = new QMessageBox(parent);
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->setIcon(QMessageBox::Information);
+    box->setWindowTitle(tr("Updates Pending"));
+    box->setTextFormat(Qt::PlainText);
+    box->setText(tr("Updates are pending. Installing %1 needs %2 from the repositories, which requires updating the "
+                    "system first (%3).")
+                     .arg(aur, needed, size));
+    box->setInformativeText(
+        tr("From the repositories: %1\nPending: %2\n\n\"Update and Install\" updates the system and installs "
+           "these packages in one step (pacman -Syu), then builds %3. Installing them without the updates would be a "
+           "partial upgrade, which Arch Linux does not support: it can break programs or the whole system.")
+            .arg(PartialUpgrade::summarizeNames(repoPackages),
+                 PartialUpgrade::summarizeNames(plan.pendingUpdates),
+                 aur));
+
+    auto* updateButton = box->addButton(tr("Update and Install"), QMessageBox::AcceptRole);
+    box->addButton(QMessageBox::Cancel);
+    box->setDefaultButton(updateButton);
+    QObject::connect(box,
+                     &QMessageBox::finished,
+                     context,
+                     [box, updateButton, answered](int) { answered(box->clickedButton() == updateButton); });
+    box->open();
+    return box;
+}

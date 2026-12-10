@@ -15,7 +15,9 @@ class SettingsWidget;
 class SystemCheckStrip;
 class AurPipelineBackend;
 class PkgbuildReviewDialog;
+class QMessageBox;
 struct AurReview;
+struct AurUpgradeConfirmation;
 
 /**
  * @brief Main application window for Explorer.
@@ -40,6 +42,7 @@ private:
     // Builds AUR packages in-app; PackageManager owns it.
     void setupAurBackend();
     void showPkgbuildReview(const AurReview& review);
+    void showUpgradeConfirmation(const AurUpgradeConfirmation& confirmation);
 
     std::unique_ptr<QTabWidget> m_tabWidget;
 
@@ -54,6 +57,7 @@ private:
 
     QPointer<AurPipelineBackend> m_aurBackend;
     QPointer<PkgbuildReviewDialog> m_reviewDialog;
+    QPointer<QMessageBox> m_upgradeConfirmation;
 };
 
 #endif  // MAINWINDOW_H
