@@ -1,6 +1,8 @@
 #ifndef HELPER_CLIENT_H
 #define HELPER_CLIENT_H
 
+#include "operation_progress.h"
+
 #include <QDBusConnection>
 #include <QDBusUnixFileDescriptor>
 #include <QList>
@@ -17,11 +19,12 @@ class QDBusPendingCallWatcher;
  *
  * Every call is asynchronous and returns a request id at once. A call that
  * starts an operation reports operationStarted(request, operationId), then
- * operationOutput() lines and exactly one operationFinished() for that
- * operation. A call the helper refuses (not authorized, busy, invalid
- * argument, helper not installed, ...) reports requestFailed() with a
- * user-facing message instead. Only signals for operations started by this
- * object are emitted: several HelperClients may share one bus connection.
+ * operationOutput() lines, operationProgress() reports (from a 0.5 or later
+ * helper) and exactly one operationFinished() for that operation. A call
+ * the helper refuses (not authorized, busy, invalid argument, helper not
+ * installed, ...) reports requestFailed() with a user-facing message
+ * instead. Only signals for operations started by this object are
+ * emitted: several HelperClients may share one bus connection.
  *
  * Talks to the system bus, or to the session bus when the environment
  * variable EXPLORER_HELPER_BUS is "session" (for tests and development
@@ -92,6 +95,7 @@ public:
 signals:
     void operationStarted(HelperClient::RequestId request, const QString& operationId);
     void operationOutput(const QString& operationId, const QString& line);
+    void operationProgress(const QString& operationId, const OperationProgress& progress);
     void operationFinished(const QString& operationId, bool success, const QString& message);
     void requestFailed(HelperClient::RequestId request, HelperClient::RequestError error, const QString& message);
     void cancelAccepted(HelperClient::RequestId request);
@@ -100,6 +104,12 @@ signals:
 private slots:
     // Slots for QDBusConnection::connect, which takes SLOT() strings only.
     void onOperationOutputSignal(const QString& operationId, const QString& line);
+    void onOperationProgressSignal(const QString& operationId,
+                                   const QString& phase,
+                                   int percent,
+                                   int current,
+                                   int total,
+                                   const QString& item);
     void onOperationFinishedSignal(const QString& operationId, bool success, const QString& message);
     void onServiceUnregistered();
 

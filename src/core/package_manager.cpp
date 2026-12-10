@@ -16,6 +16,7 @@ PackageManager::PackageManager()
 {
     connect(m_helper, &HelperClient::operationStarted, this, &PackageManager::onHelperOperationStarted);
     connect(m_helper, &HelperClient::operationOutput, this, &PackageManager::onHelperOutput);
+    connect(m_helper, &HelperClient::operationProgress, this, &PackageManager::onHelperProgress);
     connect(m_helper, &HelperClient::operationFinished, this, &PackageManager::onHelperFinished);
     connect(m_helper, &HelperClient::requestFailed, this, &PackageManager::onHelperRequestFailed);
 }
@@ -221,6 +222,15 @@ void PackageManager::onHelperOutput(const QString& operationId, const QString& l
     m_outputTail.append(line + QLatin1Char('\n'));
     spdlog::debug("{}", QString("Helper output: %1").arg(line).toStdString());
     emit operationOutput(line + QLatin1Char('\n'));
+}
+
+void PackageManager::onHelperProgress(const QString& operationId, const OperationProgress& progress)
+{
+    if (m_running != Running::HelperOperation || operationId != m_operationId)
+    {
+        return;
+    }
+    emit operationProgress(progress);
 }
 
 void PackageManager::onHelperFinished(const QString& operationId, bool success, const QString& message)

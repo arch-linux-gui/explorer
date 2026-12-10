@@ -69,7 +69,9 @@ Include = /etc/pacman.d/mirrorlist
 // Logs each invocation's argv (one argument per line, between CALL and END)
 // to $dir/calls, prints two lines, and behaves according to files in $dir:
 // "hold" keeps it running until SIGINT or until the file is removed,
-// "exitcode" sets the exit status. For -U it also records the staged files'
+// "exitcode" sets the exit status, "progress" is printed first (pacman's
+// progress bars). If stdout and stderr are a terminal, "terminal" records
+// that and the locale. For -U it also records the staged files'
 // checksums and their directory's mode.
 const char fakePacmanTemplate[] = R"SH(#!/bin/bash
 dir='@DIR@'
@@ -90,6 +92,10 @@ if [ "$1" = "-U" ]; then
     done
 fi
 trap 'echo interrupted; echo SIGINT >> "$dir/signals"; exit 130' INT
+if [ -t 1 ] && [ -t 2 ]; then
+    echo "terminal LC_ALL=$LC_ALL" > "$dir/terminal"
+fi
+[ -e "$dir/progress" ] && cat "$dir/progress"
 echo "fake pacman: line 1"
 echo "fake pacman: line 2"
 for _ in $(seq 1 400); do
@@ -1192,6 +1198,10 @@ struct ManagerEvents
                          [this](bool success, const QString& message) { completed << qMakePair(success, message); });
         QObject::connect(
             &manager, &PackageManager::operationError, &context, [this](const QString& error) { errors << error; });
+        QObject::connect(&manager,
+                         &PackageManager::operationProgress,
+                         &context,
+                         [this](const OperationProgress& report) { progress << report; });
     }
 
     bool waitDone() const
@@ -1204,6 +1214,7 @@ struct ManagerEvents
     QString output;
     QList<QPair<bool, QString>> completed;
     QStringList errors;
+    QList<OperationProgress> progress;
 };
 
 class FakeAurBackend : public AurBackend
@@ -1285,6 +1296,46 @@ TEST_CASE("PackageManager installs, removes and upgrades through the helper", "[
     REQUIRE(failed.completed.first().second.startsWith("Operation failed."));
     REQUIRE(failed.completed.first().second.contains("pacman exited with code 1"));
     REQUIRE(f.pacmanCalls().last() == QStringList { "-Rs", "--noconfirm", "--", "vlc" });
+}
+
+TEST_CASE("PackageManager reports pacman's progress bars as progress, not as output", "[integration][package_manager]")
+{
+    HelperFixture f;
+    PackageManager& manager = PackageManager::instance();
+    manager.setAurBackend(nullptr);
+    writeFile(f.path("progress"),
+              "resolving dependencies...\n"
+              "Total Installed Size:  1.00 MiB\n"
+              ":: Processing package changes...\n"
+              "(1/2) installing vim       [###---]  50%\r"
+              "(1/2) installing vim       [######] 100%\r\n"
+              "(2/2) installing vim-runtime [######] 100%\n");
+
+    ManagerEvents events;
+    manager.installPackage("vim", "extra");
+    REQUIRE(events.waitDone());
+    REQUIRE(events.completed.first().first);
+
+    // pacman ran on a terminal, in the locale the parser reads.
+    REQUIRE(readFile(f.path("terminal")) == "terminal LC_ALL=C.UTF-8\n");
+    // One log line per bar, as pacman prints to a pipe.
+    REQUIRE(events.output.contains("(1/2) installing vim\n(2/2) installing vim-runtime\nfake pacman: line 1\n"));
+    REQUIRE_FALSE(events.output.contains("%"));
+
+    REQUIRE_FALSE(events.progress.isEmpty());
+    int last = -1;
+    for (const OperationProgress& report : events.progress)
+    {
+        REQUIRE(report.percent >= last);
+        last = report.percent;
+    }
+    const OperationProgress& final = events.progress.last();
+    REQUIRE(final.phase == OperationProgress::Phase::Installing);
+    REQUIRE(final.item == "vim-runtime");
+    REQUIRE(final.current == 2);
+    REQUIRE(final.total == 2);
+    REQUIRE(final.percent > 50);
+    REQUIRE(final.percent < 100);
 }
 
 TEST_CASE("PackageManager reports refusals as operationError", "[integration][package_manager]")

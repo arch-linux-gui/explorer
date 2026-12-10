@@ -20,7 +20,8 @@ class AurBackend;
  * without one, AUR operations are refused. One operation at a time.
  *
  * Every started operation reports operationStarted(), then
- * operationOutput() chunks (one line each for helper operations), then
+ * operationOutput() chunks (one line each for helper operations) and, for
+ * helper operations, operationProgress() reports, then
  * exactly one of operationCompleted() (it ran; success or not) or
  * operationError() (it was refused or could not start; nothing changed).
  *
@@ -74,6 +75,7 @@ public:
 signals:
     void operationStarted(const QString& message);
     void operationOutput(const QString& output);
+    void operationProgress(const OperationProgress& progress);
     void operationCompleted(bool success, const QString& message);
     void operationError(const QString& error);
 
@@ -100,6 +102,7 @@ private:
 
     void onHelperOperationStarted(HelperClient::RequestId request, const QString& operationId);
     void onHelperOutput(const QString& operationId, const QString& line);
+    void onHelperProgress(const QString& operationId, const OperationProgress& progress);
     void onHelperFinished(const QString& operationId, bool success, const QString& message);
     void
     onHelperRequestFailed(HelperClient::RequestId request, HelperClient::RequestError error, const QString& message);
