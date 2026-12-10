@@ -43,6 +43,8 @@ add_library(core STATIC
     pacman_conf_edit.h
     partial_upgrade.cpp
     partial_upgrade.h
+    proc_scan.cpp
+    proc_scan.h
     progress_tracker.cpp
     progress_tracker.h
     result_view.cpp

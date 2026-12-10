@@ -4,9 +4,9 @@
 #include "core/helper_dbus.h"
 #include "core/pacman_conf.h"
 #include "core/pacman_conf_edit.h"
+#include "core/proc_scan.h"
 #include "helper_commands.h"
 #include "polkit_authority.h"
-#include "proc_scan.h"
 #include "pseudo_terminal.h"
 #include "staging.h"
 
