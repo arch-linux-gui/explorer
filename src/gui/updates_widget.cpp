@@ -446,34 +446,45 @@ void UpdatesWidget::onUpdateAll()
 
 void UpdatesWidget::onUpdateSingle(const UpdateInfo& info)
 {
-    auto reply = QMessageBox::question(this,
-                                       "Update Package",
-                                       QString("Are you sure you want to update %1?").arg(info.name),
-                                       QMessageBox::Yes | QMessageBox::No);
-
-    if (reply != QMessageBox::Yes)
+    // A repository package is never updated on its own: with other updates
+    // pending that would be a partial upgrade. pacman -Syu updates it, with
+    // whatever else is pending.
+    const auto plan = PartialUpgrade::planSingleUpdate(info, m_updates);
+    switch (plan.action)
     {
+    case PartialUpgrade::SingleUpdateAction::UpdateAurPackage:
+        if (QMessageBox::question(this,
+                                  tr("Update Package"),
+                                  tr("Are you sure you want to update %1?").arg(info.name),
+                                  QMessageBox::Yes | QMessageBox::No)
+            == QMessageBox::Yes)
+        {
+            PackageManager::instance().updatePackage(info.name, info.repository);
+        }
+        return;
+    case PartialUpgrade::SingleUpdateAction::UpgradeSystem:
+        // The only pending repository update: -Syu updates just this one.
+        if (QMessageBox::question(this,
+                                  tr("Update Package"),
+                                  tr("Are you sure you want to update %1?").arg(info.name),
+                                  QMessageBox::Yes | QMessageBox::No)
+            == QMessageBox::Yes)
+        {
+            PackageManager::instance().updateAllPackages(PackageManager::UpgradeScope::RepositoriesOnly);
+        }
+        return;
+    case PartialUpgrade::SingleUpdateAction::ConfirmSystemUpgrade:
+        if (askToUpdateSystemFor(this, info.name, plan))
+        {
+            spdlog::info("{}",
+                         QString("Updating the system (%1 packages) to update %2")
+                             .arg(plan.systemUpdates.size())
+                             .arg(info.name)
+                             .toStdString());
+            PackageManager::instance().updateAllPackages(PackageManager::UpgradeScope::RepositoriesOnly);
+        }
         return;
     }
-
-    // Updating one repo package while others are pending is a partial upgrade.
-    const QStringList pending = PartialUpgrade::otherPendingRepoUpdates(info.name, info.repository, m_updates);
-    if (!pending.isEmpty())
-    {
-        switch (askAboutPartialUpgrade(this, info.name, pending, tr("Update Only This Package")))
-        {
-        case PartialUpgradeChoice::UpgradeSystemFirst:
-            // A full repo upgrade includes this package's update.
-            PackageManager::instance().updateAllPackages(PackageManager::UpgradeScope::RepositoriesOnly);
-            return;
-        case PartialUpgradeChoice::Continue:
-            break;
-        case PartialUpgradeChoice::Cancel:
-            return;
-        }
-    }
-
-    PackageManager::instance().updatePackage(info.name, info.repository);
 }
 
 QString UpdatesWidget::formatSize(qint64 bytes)

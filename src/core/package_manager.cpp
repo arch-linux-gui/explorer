@@ -150,15 +150,16 @@ void PackageManager::updatePackage(const QString& packageName, const QString& re
                  QString("Updating package: %1 from %2")
                      .arg(packageName, repository.isEmpty() ? "default" : repository)
                      .toStdString());
-    // Updating one package is a reinstall of the newer version.
+    // An AUR package is rebuilt at its newer version.
     if (isAurRepository(repository))
     {
         startAurOperation(packageName, tr("Updating %1...").arg(packageName));
         return;
     }
-    emit operationStarted(tr("Updating %1...").arg(packageName));
-    startHelperOperation(m_helper->install({ packageName }),
-                         QStringLiteral("pacman -S --noconfirm --needed -- ") + packageName);
+    // A repository package only with the rest of the system: pacman -S of
+    // it alone against newer databases would be a partial upgrade.
+    emit operationStarted(tr("Updating %1 with the rest of the system...").arg(packageName));
+    startHelperOperation(m_helper->upgrade(), QStringLiteral("pacman -Syu --noconfirm"));
 }
 
 void PackageManager::updateAllPackages(UpgradeScope scope)

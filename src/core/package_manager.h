@@ -59,6 +59,8 @@ public:
     void uninstallPackage(const QString& packageName,
                           const QString& repository = QString(),
                           PackageCommands::RemoveMode mode = PackageCommands::RemoveMode::Normal);
+    // An AUR package: rebuilt by the AUR backend. A repository package: the
+    // whole system is upgraded (pacman -Syu), never the package on its own.
     void updatePackage(const QString& packageName, const QString& repository = QString());
     void updateAllPackages(UpgradeScope scope = UpgradeScope::IncludingAur);
     // Updates archlinux-keyring, then the whole system (repositories only),

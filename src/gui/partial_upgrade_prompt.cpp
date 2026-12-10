@@ -13,52 +13,23 @@ QString tr(const char* text)
     return QCoreApplication::translate("PartialUpgradePrompt", text);
 }
 
-}  // namespace
-
-PartialUpgradeChoice askAboutPartialUpgrade(QWidget* parent,
-                                            const QString& packageName,
-                                            const QStringList& pendingUpdates,
-                                            const QString& continueLabel)
+// "3 packages, 12.5 MiB download"
+QString describeSize(qsizetype count, qint64 downloadSize)
 {
-    QMessageBox box(parent);
-    box.setIcon(QMessageBox::Warning);
-    box.setWindowTitle(tr("System Upgrade Recommended"));
-    box.setTextFormat(Qt::PlainText);
-    box.setText(tr("Your system has %1 pending updates. Upgrade it before changing %2?")
-                    .arg(pendingUpdates.size())
-                    .arg(packageName));
-    box.setInformativeText(
-        tr("Pending: %1\n\nInstalling or updating a single package without upgrading the rest of the system is a "
-           "partial upgrade. Arch Linux does not support it, and it can break programs or the whole system.\n\n"
-           "\"Upgrade System First\" runs a full upgrade (pacman -Syu) first.")
-            .arg(PartialUpgrade::summarizeNames(pendingUpdates)));
-
-    auto* upgradeButton = box.addButton(tr("Upgrade System First"), QMessageBox::AcceptRole);
-    auto* continueButton = box.addButton(continueLabel, QMessageBox::DestructiveRole);
-    box.addButton(QMessageBox::Cancel);
-    box.setDefaultButton(upgradeButton);
-    box.exec();
-
-    if (box.clickedButton() == upgradeButton)
+    QString size = count == 1 ? tr("1 package") : tr("%1 packages").arg(count);
+    if (downloadSize > 0)
     {
-        return PartialUpgradeChoice::UpgradeSystemFirst;
+        size = QCoreApplication::translate("PartialUpgradePrompt", "%1, %2 download")
+                   .arg(size, QLocale().formattedDataSize(downloadSize, 1, QLocale::DataSizeIecFormat));
     }
-    if (box.clickedButton() == continueButton)
-    {
-        return PartialUpgradeChoice::Continue;
-    }
-    return PartialUpgradeChoice::Cancel;
+    return size;
 }
+
+}  // namespace
 
 bool askToUpdateBeforeInstall(QWidget* parent, const QString& packageName, const PartialUpgrade::RepoInstallPlan& plan)
 {
-    const int count = int(plan.pendingUpdates.size());
-    QString size = count == 1 ? tr("1 package") : tr("%1 packages").arg(count);
-    if (plan.downloadSize > 0)
-    {
-        size = QCoreApplication::translate("PartialUpgradePrompt", "%1, %2 download")
-                   .arg(size, QLocale().formattedDataSize(plan.downloadSize, 1, QLocale::DataSizeIecFormat));
-    }
+    const QString size = describeSize(plan.pendingUpdates.size(), plan.downloadSize);
 
     QMessageBox box(parent);
     box.setIcon(QMessageBox::Information);
@@ -73,6 +44,28 @@ bool askToUpdateBeforeInstall(QWidget* parent, const QString& packageName, const
             .arg(PartialUpgrade::summarizeNames(plan.pendingUpdates), packageName));
 
     auto* updateButton = box.addButton(tr("Update and Install"), QMessageBox::AcceptRole);
+    box.addButton(QMessageBox::Cancel);
+    box.setDefaultButton(updateButton);
+    box.exec();
+    return box.clickedButton() == updateButton;
+}
+
+bool askToUpdateSystemFor(QWidget* parent, const QString& packageName, const PartialUpgrade::SingleUpdatePlan& plan)
+{
+    const QString size = describeSize(plan.systemUpdates.size(), plan.downloadSize);
+
+    QMessageBox box(parent);
+    box.setIcon(QMessageBox::Information);
+    box.setWindowTitle(tr("Update the System"));
+    box.setTextFormat(Qt::PlainText);
+    box.setText(tr("Updating %1 requires updating the whole system (%2).").arg(packageName, size));
+    box.setInformativeText(
+        tr("Updates: %1\n\n\"Update System\" updates all of them, %2 included (pacman -Syu). Updating %2 on its "
+           "own while other updates are pending would be a partial upgrade, which Arch Linux does not support: it "
+           "can break programs or the whole system.")
+            .arg(PartialUpgrade::summarizeNames(plan.systemUpdates), packageName));
+
+    auto* updateButton = box.addButton(tr("Update System"), QMessageBox::AcceptRole);
     box.addButton(QMessageBox::Cancel);
     box.setDefaultButton(updateButton);
     box.exec();
