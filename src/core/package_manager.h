@@ -21,7 +21,9 @@ class AurBackend;
  *
  * Every started operation reports operationStarted(), then
  * operationOutput() chunks (one line each for helper operations) and, for
- * helper operations, operationProgress() reports, then
+ * helper operations, operationProgress() reports (AUR operations:
+ * operationStatus(), the status text and overall percent, -1 while
+ * unknown), then
  * exactly one of operationCompleted() (it ran; success or not) or
  * operationError() (it was refused or could not start; nothing changed).
  *
@@ -88,6 +90,7 @@ signals:
     void operationStarted(const QString& message);
     void operationOutput(const QString& output);
     void operationProgress(const OperationProgress& progress);
+    void operationStatus(const QString& text, int percent);
     void operationCompleted(bool success, const QString& message);
     void operationError(const QString& error);
     // From requestKeyringSetup(), e.g. the "Set up keys" button of a failed

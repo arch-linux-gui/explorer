@@ -4,6 +4,7 @@
 #include "aur_backend.h"
 #include "aur_build_job.h"
 #include "aur_dependency_plan.h"
+#include "aur_progress.h"
 #include "output_tail.h"
 
 #include <QHash>
@@ -97,6 +98,10 @@ struct AurReview
  * upgradeAll() runs the helper Upgrade() first, then the same steps for the
  * installed AUR packages that have updates.
  *
+ * Each stage also updates an AurProgress, sent on as progress() (with the
+ * helper's progress reports during the helper steps and makepkg's stage
+ * lines during a build).
+ *
  * One process or helper operation at a time. cancel() stops the current
  * step (the build job's process, or Cancel() of the helper operation) and
  * the operation ends with finished(false, ...).
@@ -174,6 +179,9 @@ private:
     void startHelper(quint64 request, HelperStep step);
     void onHelperStarted(quint64 request, const QString& operationId);
     void onHelperOutput(const QString& operationId, const QString& line);
+    void onHelperProgress(const QString& operationId, const OperationProgress& progress);
+    // Emits progress() if m_progress changed since the last one.
+    void reportProgress();
     void onHelperFinished(const QString& operationId, bool success, const QString& message);
     void onHelperRequestFailed(quint64 request, const QString& message);
     void onHelperStepDone();
@@ -199,6 +207,8 @@ private:
     bool m_cancelRequested = false;
     QStringList m_targets;
     OutputTail m_outputTail;
+    AurProgress m_progress;
+    AurProgress::State m_reportedProgress;
 
     // Resolving
     QHash<QString, QString> m_pkgbaseByName;

@@ -106,6 +106,7 @@ private slots:
     void onOperationStarted(const QString& message);
     void onOperationOutput(const QString& output);
     void onOperationProgress(const OperationProgress& progress);
+    void onOperationStatus(const QString& text, int percent);
     void onOperationCompleted(bool success, const QString& message);
     void onOperationError(const QString& error);
 };

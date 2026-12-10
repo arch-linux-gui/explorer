@@ -20,6 +20,7 @@ void HelperClientOperations::connectClient()
 {
     connect(m_client, &HelperClient::operationStarted, this, &HelperOperations::operationStarted);
     connect(m_client, &HelperClient::operationOutput, this, &HelperOperations::operationOutput);
+    connect(m_client, &HelperClient::operationProgress, this, &HelperOperations::operationProgress);
     connect(m_client, &HelperClient::operationFinished, this, &HelperOperations::operationFinished);
     connect(m_client,
             &HelperClient::requestFailed,

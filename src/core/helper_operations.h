@@ -1,6 +1,8 @@
 #ifndef HELPER_OPERATIONS_H
 #define HELPER_OPERATIONS_H
 
+#include "operation_progress.h"
+
 #include <QDBusUnixFileDescriptor>
 #include <QList>
 #include <QObject>
@@ -16,7 +18,7 @@ class QDBusConnection;
  *
  * Same contract as HelperClient: every call returns a request id at once and
  * is answered later (never from inside the call) by operationStarted(request, operationId), then output lines
- * and exactly one operationFinished() for that operation, or by
+ * and progress reports and exactly one operationFinished() for that operation, or by
  * requestFailed(request, message) if the helper refused it.
  */
 class HelperOperations : public QObject
@@ -44,6 +46,7 @@ public:
 signals:
     void operationStarted(quint64 request, const QString& operationId);
     void operationOutput(const QString& operationId, const QString& line);
+    void operationProgress(const QString& operationId, const OperationProgress& progress);
     void operationFinished(const QString& operationId, bool success, const QString& message);
     void requestFailed(quint64 request, const QString& message);
 };

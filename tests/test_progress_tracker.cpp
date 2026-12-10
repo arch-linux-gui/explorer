@@ -62,3 +62,26 @@ TEST_CASE("ProgressTracker shows AUR pipeline stages as they are", "[progress_tr
     REQUIRE_FALSE(tracker.onOutput(">> Executing: pacman -S --noconfirm -- go (explorer-helper)\n"));
     REQUIRE(tracker.state().text == "Building yay 12.0-1 (1 of 2)");
 }
+
+TEST_CASE("ProgressTracker takes AUR status reports whole and then ignores stage lines", "[progress_tracker]")
+{
+    ProgressTracker tracker;
+    tracker.start("Installing yay...");
+    REQUIRE(tracker.onStatus("Installing dependencies from the repositories", 20));
+    REQUIRE(tracker.state() == ProgressTracker::State { "Installing dependencies from the repositories", 20 });
+    // Indeterminate while makepkg runs, then never below where it was.
+    REQUIRE(tracker.onStatus("Building yay: Starting build()...", -1));
+    REQUIRE(tracker.state().value == -1);
+    REQUIRE(tracker.onStatus("Installing yay", 10));
+    REQUIRE(tracker.state() == ProgressTracker::State { "Installing yay", 20 });
+    REQUIRE(tracker.onStatus("Installing yay", 100));
+    REQUIRE(tracker.state().value == 99);
+    REQUIRE_FALSE(tracker.onOutput(">> Building yay 12.0-1 (1 of 2)\n"));
+    REQUIRE(tracker.state().text == "Installing yay");
+
+    // A new operation starts over and reads stage lines again.
+    tracker.start("Installing paru...");
+    REQUIRE(tracker.onOutput(">> Fetching paru from the AUR\n"));
+    REQUIRE(tracker.onStatus("Installing paru", 5));
+    REQUIRE(tracker.state().value == 5);
+}

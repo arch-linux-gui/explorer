@@ -93,6 +93,7 @@ AurPipelineBackend::AurPipelineBackend(HelperOperations* helper, const AurPipeli
     m_helper->setParent(this);
     connect(m_helper, &HelperOperations::operationStarted, this, &AurPipelineBackend::onHelperStarted);
     connect(m_helper, &HelperOperations::operationOutput, this, &AurPipelineBackend::onHelperOutput);
+    connect(m_helper, &HelperOperations::operationProgress, this, &AurPipelineBackend::onHelperProgress);
     connect(m_helper, &HelperOperations::operationFinished, this, &AurPipelineBackend::onHelperFinished);
     connect(m_helper, &HelperOperations::requestFailed, this, &AurPipelineBackend::onHelperRequestFailed);
 }
@@ -227,6 +228,7 @@ bool AurPipelineBackend::begin()
     m_cancelRequested = false;
     m_targets.clear();
     m_outputTail.clear();
+    m_reportedProgress = { };
     m_pkgbaseByName.clear();
     m_notInAur.clear();
     m_fetched.clear();
@@ -247,6 +249,7 @@ void AurPipelineBackend::install(const QString& packageName)
         return;
     }
     m_targets = { packageName };
+    m_progress.startInstall();
     startResolving();
 }
 
@@ -257,8 +260,11 @@ void AurPipelineBackend::upgradeAll()
         return;
     }
     m_upgrading = true;
+    m_progress.startUpgrade();
+    m_progress.upgradingRepositories();
     setState(State::UpgradingRepositories);
     say(tr(">> Upgrading repository packages (pacman -Syu, explorer-helper)\n"));
+    reportProgress();
     startHelper(m_helper->upgrade(), HelperStep::RepoUpgrade);
 }
 
@@ -402,6 +408,26 @@ void AurPipelineBackend::onHelperOutput(const QString& operationId, const QStrin
     emit output(line + '\n');
 }
 
+void AurPipelineBackend::onHelperProgress(const QString& operationId, const OperationProgress& progress)
+{
+    if (m_operationId.isEmpty() || operationId != m_operationId)
+    {
+        return;
+    }
+    m_progress.helperProgress(progress);
+    reportProgress();
+}
+
+void AurPipelineBackend::reportProgress()
+{
+    if (m_progress.state() == m_reportedProgress)
+    {
+        return;
+    }
+    m_reportedProgress = m_progress.state();
+    emit progress(m_reportedProgress.text, m_reportedProgress.value);
+}
+
 void AurPipelineBackend::onHelperFinished(const QString& operationId, bool success, const QString& message)
 {
     if (m_operationId.isEmpty() || operationId != m_operationId)
@@ -501,6 +527,8 @@ void AurPipelineBackend::checkUpdates()
 {
     setState(State::CheckingUpdates);
     say(tr(">> Checking the AUR for updates of installed AUR packages\n"));
+    m_progress.checkingUpdates();
+    reportProgress();
     if (!m_services.findAurUpdates)
     {
         finish(true, tr("The system is up to date."));
@@ -538,6 +566,8 @@ void AurPipelineBackend::startResolving()
 {
     setState(State::Resolving);
     say(tr(">> Resolving the dependencies of %1\n").arg(m_targets.join(", ")));
+    m_progress.resolving(m_targets);
+    reportProgress();
     replan();
 }
 
@@ -639,6 +669,8 @@ void AurPipelineBackend::fetchNext()
     if (m_fetchQueue.isEmpty())
     {
         setState(State::Resolving);
+        m_progress.resolving(m_targets);
+        reportProgress();
         replan();
         return;
     }
@@ -646,6 +678,8 @@ void AurPipelineBackend::fetchNext()
     const QString base = m_fetchQueue.takeFirst();
     setState(State::Fetching);
     say(tr(">> Fetching %1 from the AUR\n").arg(base));
+    m_progress.fetching(base);
+    reportProgress();
 
     auto* job = new AurBuildJob(base, m_services.buildJobConfig, this);
     m_currentJob = job;
@@ -656,6 +690,11 @@ void AurPipelineBackend::fetchNext()
             {
                 m_outputTail.append(line + '\n');
                 emit output(line + '\n');
+                if (m_state == State::Building)
+                {
+                    m_progress.buildOutput(line);
+                    reportProgress();
+                }
             });
     connect(job,
             &AurBuildJob::reviewRequested,
@@ -729,6 +768,12 @@ void AurPipelineBackend::onPlanComplete()
 
     m_planSummary = describeAurPlan(m_plan);
     say(m_planSummary);
+    QStringList bases;
+    for (const auto& step : std::as_const(m_plan.aurBuilds))
+    {
+        bases.append(step.pkgbase);
+    }
+    m_progress.planned(!m_plan.repoPackages.isEmpty(), bases);
     startReview(0);
 }
 
@@ -763,6 +808,8 @@ void AurPipelineBackend::startReview(int index)
             .arg(step.pkgbase)
             .arg(review.step)
             .arg(review.stepCount));
+    m_progress.reviewing(index);
+    reportProgress();
     emit reviewRequested(review);
 }
 
@@ -803,6 +850,8 @@ void AurPipelineBackend::installRepoDeps()
     setState(State::InstallingRepoDeps);
     say(tr(">> Installing dependencies from the repositories: %1 (explorer-helper)\n")
             .arg(m_plan.repoPackages.join(", ")));
+    m_progress.installingRepoDependencies();
+    reportProgress();
     startHelper(m_helper->install(m_plan.repoPackages, true), HelperStep::RepoDeps);
 }
 
@@ -845,6 +894,8 @@ void AurPipelineBackend::startBuild(int index)
             .arg(step.pkgbase, step.srcinfo.fullVersion())
             .arg(index + 1)
             .arg(m_plan.aurBuilds.size()));
+    m_progress.building(index);
+    reportProgress();
     job->continueBuild();
 }
 
@@ -885,5 +936,7 @@ void AurPipelineBackend::onBuilt(const QStringList& files)
     }
     say(tr(">> Installing %1%2 (explorer-helper)\n")
             .arg(fileNames.join(", "), step.asDependency ? tr(" as a dependency") : QString()));
+    m_progress.installingBuilt(m_buildIndex);
+    reportProgress();
     startHelper(m_helper->installBuilt(descriptors, step.asDependency), HelperStep::InstallBuilt);
 }

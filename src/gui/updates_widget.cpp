@@ -135,6 +135,7 @@ UpdatesWidget::UpdatesWidget(QWidget* parent)
     connect(&PackageManager::instance(), &PackageManager::operationStarted, this, &UpdatesWidget::onOperationStarted);
     connect(&PackageManager::instance(), &PackageManager::operationOutput, this, &UpdatesWidget::onOperationOutput);
     connect(&PackageManager::instance(), &PackageManager::operationProgress, this, &UpdatesWidget::onOperationProgress);
+    connect(&PackageManager::instance(), &PackageManager::operationStatus, this, &UpdatesWidget::onOperationStatus);
     connect(
         &PackageManager::instance(), &PackageManager::operationCompleted, this, &UpdatesWidget::onOperationCompleted);
     connect(&PackageManager::instance(), &PackageManager::operationError, this, &UpdatesWidget::onOperationError);
@@ -569,6 +570,14 @@ void UpdatesWidget::onOperationOutput(const QString& output)
 void UpdatesWidget::onOperationProgress(const OperationProgress& progress)
 {
     if (m_progress.onProgress(progress))
+    {
+        showProgressState(m_progressLabel, m_progressBar, m_progress.state());
+    }
+}
+
+void UpdatesWidget::onOperationStatus(const QString& text, int percent)
+{
+    if (m_progress.onStatus(text, percent))
     {
         showProgressState(m_progressLabel, m_progressBar, m_progress.state());
     }

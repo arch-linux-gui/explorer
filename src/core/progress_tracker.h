@@ -10,8 +10,9 @@
 // and the operation's output; the bar only ever moves forward, and is
 // indeterminate (value -1) until a report says how far the operation is.
 //
-// AUR operations get no reports (their builds have no known length): their
-// pipeline stages (">> Building foo 1.0-1 ... (1 of 2)") become the text.
+// AUR operations report their overall status instead (see aur_progress.h):
+// onStatus(). Without such reports (an older backend), the pipeline's stage
+// lines (">> Building foo 1.0-1 ... (1 of 2)") become the text.
 class ProgressTracker
 {
 public:
@@ -29,6 +30,9 @@ public:
     // Each returns true if the state changed.
     [[nodiscard]] bool onProgress(const OperationProgress& progress);
     [[nodiscard]] bool onOutput(const QString& output);
+    // The whole state at once (AurProgress); percent -1 makes the bar
+    // indeterminate. From then on stage lines in the output are ignored.
+    [[nodiscard]] bool onStatus(const QString& text, int percent);
 
     [[nodiscard]] const State& state() const { return m_state; }
 
@@ -36,6 +40,9 @@ private:
     [[nodiscard]] bool set(const State& next);
 
     State m_state;
+    bool m_hasStatus = false;
+    // The furthest the bar has been, kept while it is indeterminate.
+    int m_highest = -1;
 };
 
 #endif  // PROGRESS_TRACKER_H

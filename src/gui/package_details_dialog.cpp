@@ -72,6 +72,8 @@ PackageDetailsDialog::PackageDetailsDialog(const PackageInfo& info, QWidget* par
             &PackageManager::operationProgress,
             this,
             &PackageDetailsDialog::onOperationProgress);
+    connect(
+        &PackageManager::instance(), &PackageManager::operationStatus, this, &PackageDetailsDialog::onOperationStatus);
     connect(&PackageManager::instance(),
             &PackageManager::operationCompleted,
             this,
@@ -698,6 +700,14 @@ void PackageDetailsDialog::onOperationOutput(const QString& output)
 void PackageDetailsDialog::onOperationProgress(const OperationProgress& progress)
 {
     if (m_progress.onProgress(progress))
+    {
+        showProgressState(m_progressLabel, m_progressBar, m_progress.state());
+    }
+}
+
+void PackageDetailsDialog::onOperationStatus(const QString& text, int percent)
+{
+    if (m_progress.onStatus(text, percent))
     {
         showProgressState(m_progressLabel, m_progressBar, m_progress.state());
     }

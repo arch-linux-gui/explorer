@@ -46,6 +46,16 @@ void PackageManager::setAurBackend(AurBackend* backend)
     }
     m_aurBackend->setParent(this);
     connect(m_aurBackend, &AurBackend::output, this, &PackageManager::onAurOutput);
+    connect(m_aurBackend,
+            &AurBackend::progress,
+            this,
+            [this](const QString& text, int percent)
+            {
+                if (m_running == Running::Aur)
+                {
+                    emit operationStatus(text, percent);
+                }
+            });
     connect(m_aurBackend, &AurBackend::finished, this, &PackageManager::onAurFinished);
     connect(m_aurBackend, &AurBackend::failedToStart, this, &PackageManager::onAurFailedToStart);
 }

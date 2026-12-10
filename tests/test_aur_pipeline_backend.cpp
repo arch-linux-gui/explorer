@@ -120,6 +120,10 @@ private:
                                const QString id = QStringLiteral("op%1").arg(request);
                                emit operationStarted(request, id);
                                emit operationOutput(id, QStringLiteral("fake pacman output"));
+                               OperationProgress progress;
+                               progress.phase = OperationProgress::Phase::Installing;
+                               progress.percent = 50;
+                               emit operationProgress(id, progress);
                                if (held)
                                {
                                    m_held = id;
@@ -184,6 +188,10 @@ struct Fixture
 
         backend = std::make_unique<AurPipelineBackend>(helper, services);
         QObject::connect(backend.get(), &AurBackend::output, &context, [this](const QString& t) { output += t; });
+        QObject::connect(backend.get(),
+                         &AurBackend::progress,
+                         &context,
+                         [this](const QString& text, int percent) { progress.append({ text, percent }); });
         QObject::connect(backend.get(),
                          &AurBackend::finished,
                          &context,
@@ -291,6 +299,7 @@ struct Fixture
     QList<AurReview> reviews;
     QList<quint64> withdrawn;
     QString output;
+    QList<std::pair<QString, int>> progress;
     bool done = false;
     bool success = false;
     QString result;
@@ -417,6 +426,46 @@ TEST_CASE("AurPipelineBackend installs repo dependencies, then AUR ones in order
                            "installBuilt app-1.0-1-x86_64.pkg.tar.zst" });
     CHECK(f.builds() == QStringList { "build libfoo", "build app" });
     CHECK(f.refreshes == 3);  // after each helper step
+}
+
+TEST_CASE("AurPipelineBackend reports weighted progress with steps and helper percentages", "[aur_pipeline]")
+{
+    Fixture f;
+    f.autoAccept = true;
+    f.sync = { { "vim", "vim" } };
+    f.addAur("libfoo", { "libfoo" }, { "glibc" });
+    f.addAur("app", { "app" }, { "libfoo", "vim" });
+
+    f.backend->install("app");
+    REQUIRE(f.waitDone());
+    INFO(f.result.toStdString());
+    REQUIRE(f.success);
+
+    const auto has = [&f](const QString& text, int percent)
+    { return f.progress.contains(std::pair<QString, int> { text, percent }); };
+    CHECK(has("Resolving the dependencies of app", -1));
+    CHECK(has("Fetching app from the AUR", -1));
+    // Plan: resolve 1, repository dependencies 2, (6 + 1) per base: 17.
+    CHECK(has("Installing dependencies from the repositories", 100 * 1 / 17));
+    CHECK(has("Installing dependencies from the repositories: Installing", 100 * 2 / 17));
+    // makepkg's stages, without a percentage.
+    CHECK(has("Building libfoo (step 1 of 2)", -1));
+    CHECK(has("Building libfoo (step 1 of 2): Making package: libfoo 1.0-1", -1));
+    CHECK(has("Installing libfoo (step 1 of 2): Installing", int(100 * 9.5 / 17)));
+    CHECK(has("Building app (step 2 of 2): Making package: app 1.0-1", -1));
+    CHECK(f.progress.last() == std::pair<QString, int> { "Installing app (step 2 of 2): Installing", 97 });
+
+    // Determinate values never go back.
+    int highest = -1;
+    for (const auto& [text, percent] : std::as_const(f.progress))
+    {
+        INFO(text.toStdString());
+        if (percent >= 0)
+        {
+            CHECK(percent >= highest);
+            highest = percent;
+        }
+    }
 }
 
 TEST_CASE("AurPipelineBackend installs only the wanted split packages", "[aur_pipeline]")
