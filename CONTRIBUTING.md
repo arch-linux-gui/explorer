@@ -322,6 +322,8 @@ return plain data, with no Qt Widgets or I/O, for example:
 - `AurProgress` — AUR pipeline stages and helper reports → weighted overall progress
 - `OperationLog` — operation output → log lines, batches for the view, the whole log
 - `PartialUpgrade::planRepoInstall` — pending updates → plain install or `-Syu --needed -- <pkg>`
+- `PartialUpgrade::planSingleUpdate` — "Update" on one package → AUR rebuild, plain `-Syu`, or `-Syu` after asking
+- `PartialUpgrade::planAurDependencies` — an AUR plan's repository packages and pending updates → `-S --asdeps` or ask, then `UpgradeAndInstallDeps`
 
 `explorer_gui_tests` covers `ActionGate` on Qt's offscreen platform.
 
@@ -342,11 +344,21 @@ Explorer builds AUR packages itself; there is no yay/paru dependency.
    clones (or pulls) `~/.cache/explorer/aur/<pkgbase>` and reads the
    committed `.SRCINFO` (never `makepkg --printsrcinfo`, which would run the
    PKGBUILD); `planAurBuild()` is re-run until nothing is missing.
-2. **Reviewing**: `reviewRequested(AurReview)` for every base in build
+2. **Confirming the upgrade** (only if the plan needs repository packages
+   and repository updates are pending, `PartialUpgrade::planAurDependencies`;
+   never during `upgradeAll()`): `upgradeConfirmationRequested()`;
+   `MainWindow` opens the "Updates are pending" box and answers
+   `acceptUpgrade(id)`/`rejectUpgrade(id)`. Installing the dependencies with
+   `pacman -S` from the newer databases would be a partial upgrade.
+3. **Reviewing**: `reviewRequested(AurReview)` for every base in build
    order, the first one with the plan summary; `MainWindow` shows a
    `PkgbuildReviewDialog` and answers `acceptReview(id)`/`rejectReview(id)`.
    Nothing is installed or built before every PKGBUILD is approved.
-3. One helper `Install(repoPackages, asDeps=true)` (`pacman -S --needed`), then for each base:
+4. One helper `Install(repoPackages, asDeps=true)` (`pacman -S --needed`),
+   or after an accepted upgrade `UpgradeAndInstallDeps(repoPackages)`
+   (`pacman -Syu --needed -- <deps>`, then `pacman -D --asdeps -- <deps>`;
+   not `--asdeps` on the `-Syu`, which would mark every upgraded package as
+   a dependency), then for each base:
    re-check its dependencies, `makepkg --noconfirm` (no `-s`, as the user),
    `InstallBuilt(fds, asDeps)` with only the requested split packages.
 
@@ -361,6 +373,8 @@ the integration test runs it against the real helper with a real makepkg.
 Explorer itself never runs as root. Root operations (repository installs,
 removals and upgrades, `UpgradeAndInstall`, the single `pacman -Syu
 --needed -- <pkg>` transaction for installing while updates are pending,
+`UpgradeAndInstallDeps`, the same for an AUR build's repository
+dependencies followed by `pacman -D --asdeps` for them,
 updating `archlinux-keyring` followed by a full
 upgrade (`RefreshKeyring`), enabling or disabling `multilib`, `alg-repo`,
 `alg-settings` or `chaotic-aur` (including Chaotic-AUR's key, keyring and
