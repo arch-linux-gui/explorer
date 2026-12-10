@@ -1,0 +1,21 @@
+[?25l:: Synchronizing package databases...
+ test
+[1F test                                                                                        562.0   B  0.00   B/s 00:00 [########################################################################] 100% test                                                                                        562.0   B   549 KiB/s 00:00 [########################################################################] 100%[1Eresolving dependencies...
+looking for conflicting packages...
+
+Packages (1) hello-1.0-1
+
+Total Download Size:   0.00 MiB
+Total Installed Size:  0.00 MiB
+
+:: Proceed with installation? [Y/n] 
+:: Retrieving packages...
+ hello-1.0-1-any
+[1F hello-1.0-1-any                                                                             232.0   B  0.00   B/s 00:00 [########################################################################] 100% hello-1.0-1-any                                                                             232.0   B   227 KiB/s 00:00 [########################################################################] 100%[1E(0/1) checking keys in keyring                                                                                           [------------------------------------------------------------------------]   0%(1/1) checking keys in keyring                                                                                           [########################################################################] 100%
+(0/1) checking package integrity                                                                                         [------------------------------------------------------------------------]   0%(1/1) checking package integrity                                                                                         [########################################################################] 100%
+error: hello: signature from "Test Packager <packager@example.org>" is unknown trust
+:: File /tmp/rec/root/cache/hello-1.0-1-any.pkg.tar.zst is corrupted (invalid or corrupted package (PGP signature)).
+Do you want to delete it? [Y/n] 
+error: failed to commit transaction (invalid or corrupted package (PGP signature))
+Errors occurred, no packages were upgraded.
+[?25h

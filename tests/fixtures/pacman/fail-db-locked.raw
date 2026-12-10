@@ -1,0 +1,5 @@
+error: failed to init transaction (unable to lock database)
+error: could not lock database: File exists
+  if you're sure a package manager is not already
+  running, you can remove /tmp/rec/root/db/db.lck
+[?25l[?25h

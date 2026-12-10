@@ -48,6 +48,7 @@ add_executable(explorer_helper_tests
     test_helper_commands.cpp
     test_helper_config.cpp
     test_keyring_setup.cpp
+    test_operation_failure.cpp
     test_output_buffer.cpp
     test_pacman_output.cpp
     test_proc_scan.cpp
