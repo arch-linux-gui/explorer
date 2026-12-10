@@ -32,6 +32,28 @@ QStringList otherPendingRepoUpdates(const QString& targetName,
     return names;
 }
 
+RepoInstallPlan
+planRepoInstall(const QString& targetName, const QString& targetRepository, const QVector<UpdateInfo>& pendingUpdates)
+{
+    RepoInstallPlan plan;
+    plan.pendingUpdates = otherPendingRepoUpdates(targetName, targetRepository, pendingUpdates);
+    if (plan.pendingUpdates.isEmpty())
+    {
+        return plan;
+    }
+    plan.upgradeFirst = true;
+    QStringList counted;
+    for (const auto& update : pendingUpdates)
+    {
+        if (update.downloadSize > 0 && plan.pendingUpdates.contains(update.name) && !counted.contains(update.name))
+        {
+            plan.downloadSize += update.downloadSize;
+            counted.append(update.name);
+        }
+    }
+    return plan;
+}
+
 QString summarizeNames(const QStringList& names, qsizetype maxNames)
 {
     if (names.size() <= maxNames)

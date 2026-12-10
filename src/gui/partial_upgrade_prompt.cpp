@@ -1,6 +1,7 @@
 #include "partial_upgrade_prompt.h"
 #include "../core/partial_upgrade.h"
 #include <QCoreApplication>
+#include <QLocale>
 #include <QMessageBox>
 #include <QPushButton>
 
@@ -47,4 +48,33 @@ PartialUpgradeChoice askAboutPartialUpgrade(QWidget* parent,
         return PartialUpgradeChoice::Continue;
     }
     return PartialUpgradeChoice::Cancel;
+}
+
+bool askToUpdateBeforeInstall(QWidget* parent, const QString& packageName, const PartialUpgrade::RepoInstallPlan& plan)
+{
+    const int count = int(plan.pendingUpdates.size());
+    QString size = count == 1 ? tr("1 package") : tr("%1 packages").arg(count);
+    if (plan.downloadSize > 0)
+    {
+        size = QCoreApplication::translate("PartialUpgradePrompt", "%1, %2 download")
+                   .arg(size, QLocale().formattedDataSize(plan.downloadSize, 1, QLocale::DataSizeIecFormat));
+    }
+
+    QMessageBox box(parent);
+    box.setIcon(QMessageBox::Information);
+    box.setWindowTitle(tr("Updates Pending"));
+    box.setTextFormat(Qt::PlainText);
+    box.setText(
+        tr("Updates are pending. Installing %1 requires updating the system first (%2).").arg(packageName, size));
+    box.setInformativeText(
+        tr("Pending: %1\n\n\"Update and Install\" updates the system and installs %2 in one step "
+           "(pacman -Syu %2). Installing %2 without the updates would be a partial upgrade, which Arch Linux does "
+           "not support: it can break programs or the whole system.")
+            .arg(PartialUpgrade::summarizeNames(plan.pendingUpdates), packageName));
+
+    auto* updateButton = box.addButton(tr("Update and Install"), QMessageBox::AcceptRole);
+    box.addButton(QMessageBox::Cancel);
+    box.setDefaultButton(updateButton);
+    box.exec();
+    return box.clickedButton() == updateButton;
 }

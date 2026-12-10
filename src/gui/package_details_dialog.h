@@ -84,8 +84,6 @@ private:
 
     // Pending-update check for the partial-upgrade guardrail.
     QFutureWatcher<QVector<UpdateInfo>>* m_updatesWatcher = nullptr;
-    // Set when "Upgrade System First" was chosen: install once it succeeds.
-    bool m_installAfterUpgrade = false;
 
     // What the progress label and bar show.
     ProgressTracker m_progress;

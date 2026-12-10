@@ -505,30 +505,28 @@ void PackageDetailsDialog::onPendingUpdatesChecked()
         return;
     }
 
-    const QStringList pending
-        = PartialUpgrade::otherPendingRepoUpdates(m_info.name, m_info.repository, m_updatesWatcher->result());
-    if (pending.isEmpty())
+    // Nothing pending: pacman -S --needed against the current databases,
+    // after the transaction preview. Pending updates: installing from the
+    // newer sync databases alone would be a partial upgrade, so the only
+    // way offered is pacman -Syu --needed -- name, one transaction.
+    const auto plan = PartialUpgrade::planRepoInstall(m_info.name, m_info.repository, m_updatesWatcher->result());
+    if (!plan.upgradeFirst)
     {
         previewInstall();
         return;
     }
-
-    switch (askAboutPartialUpgrade(this, m_info.name, pending, tr("Install Anyway")))
+    if (!askToUpdateBeforeInstall(this, m_info.name, plan))
     {
-    case PartialUpgradeChoice::UpgradeSystemFirst:
-        spdlog::info("{}", QString("Upgrading the system before installing %1").arg(m_info.name).toStdString());
-        m_closeButton->setEnabled(false);
-        m_installAfterUpgrade = true;
-        PackageManager::instance().updateAllPackages(PackageManager::UpgradeScope::RepositoriesOnly);
-        break;
-    case PartialUpgradeChoice::Continue:
-        spdlog::warn("{}", QString("Installing %1 despite pending updates").arg(m_info.name).toStdString());
-        previewInstall();
-        break;
-    case PartialUpgradeChoice::Cancel:
         updateButtonStates();
-        break;
+        return;
     }
+    spdlog::info("{}",
+                 QString("Updating the system (%1 pending) and installing %2")
+                     .arg(plan.pendingUpdates.size())
+                     .arg(m_info.name)
+                     .toStdString());
+    m_closeButton->setEnabled(false);
+    PackageManager::instance().upgradeAndInstall(m_info.name);
 }
 
 void PackageDetailsDialog::previewInstall()
@@ -542,7 +540,6 @@ void PackageDetailsDialog::previewInstall()
             [this]()
             {
                 updateButtonStates();
-                // Disabled while "Upgrade System First" ran.
                 m_closeButton->setEnabled(true);
             });
     preview->open();
@@ -719,19 +716,6 @@ void PackageDetailsDialog::onOperationCompleted(bool success, const QString& mes
     hideProgress();
     m_cancelAurButton->hide();
 
-    if (m_installAfterUpgrade)
-    {
-        m_installAfterUpgrade = false;
-        if (success)
-        {
-            // Started from the event loop rather than from inside the
-            // finished() signal of the process that just ended.
-            spdlog::info("{}", QString("System upgraded; installing %1").arg(m_info.name).toStdString());
-            QMetaObject::invokeMethod(this, &PackageDetailsDialog::previewInstall, Qt::QueuedConnection);
-            return;
-        }
-    }
-
     // Re-enable close button
     m_closeButton->setEnabled(true);
 
@@ -756,8 +740,6 @@ void PackageDetailsDialog::onOperationCompleted(bool success, const QString& mes
 
 void PackageDetailsDialog::onOperationError(const QString& error)
 {
-    m_installAfterUpgrade = false;
-
     // Refresh ALPM state (best-effort)
     AlpmWrapper::instance().release();
     AlpmWrapper::instance().initialize();

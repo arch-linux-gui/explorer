@@ -60,3 +60,36 @@ TEST_CASE("PartialUpgrade: summarizeNames shortens long lists", "[partial_upgrad
     CHECK(PartialUpgrade::summarizeNames({ "a", "b" }) == "a, b");
     CHECK(PartialUpgrade::summarizeNames({ "a", "b", "c", "d" }, 2) == "a, b and 2 more");
 }
+
+TEST_CASE("PartialUpgrade: installing with nothing pending is a plain install", "[partial_upgrade]")
+{
+    const auto plan = PartialUpgrade::planRepoInstall("vlc", "extra", { });
+    CHECK_FALSE(plan.upgradeFirst);
+    CHECK(plan.pendingUpdates.isEmpty());
+    CHECK(plan.downloadSize == 0);
+
+    // Only AUR updates pending: pacman's databases and packages agree.
+    const QVector<UpdateInfo> onlyAur = { UpdateInfo("yay-bin", "1", "2", "AUR", 5000) };
+    CHECK_FALSE(PartialUpgrade::planRepoInstall("vlc", "extra", onlyAur).upgradeFirst);
+}
+
+TEST_CASE("PartialUpgrade: installing while repo updates are pending upgrades in the same transaction",
+          "[partial_upgrade]")
+{
+    const QVector<UpdateInfo> pending = {
+        UpdateInfo("glibc", "2.40-1", "2.41-1", "core", 10 * 1024 * 1024),
+        UpdateInfo("firefox", "130-1", "131-1", "extra", 70 * 1024 * 1024),
+        UpdateInfo("yay-bin", "12.3-1", "12.4-1", "AUR", 3 * 1024 * 1024),
+        UpdateInfo("mesa", "24.1-1", "24.2-1", "extra"),
+    };
+    const auto plan = PartialUpgrade::planRepoInstall("vlc", "extra", pending);
+    CHECK(plan.upgradeFirst);
+    CHECK(plan.pendingUpdates == QStringList { "firefox", "glibc", "mesa" });
+    // AUR updates are neither counted nor downloaded by pacman -Syu.
+    CHECK(plan.downloadSize == 80 * 1024 * 1024);
+}
+
+TEST_CASE("PartialUpgrade: AUR installs get no upgrade-first plan", "[partial_upgrade]")
+{
+    CHECK_FALSE(PartialUpgrade::planRepoInstall("yay-bin", "AUR", sampleUpdates()).upgradeFirst);
+}
