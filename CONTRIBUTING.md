@@ -161,6 +161,26 @@ explorer-helper -o short-precise`): when pacman starts, its first output,
 each phase, and when it exits, in milliseconds since the request was
 authorized.
 
+#### Failed operations
+`core/operation_failure` classifies a failed operation from its log lines
+(pacman's C-locale messages) into an `OperationFailure`: the kind (keyring
+not set up, signature problem, database locked, download failed,
+conflicting files, broken or unsatisfiable dependencies, package conflicts,
+target not found, disk full, or Unknown) and the packages, files, lock file
+or partition named. When several show, the root cause wins (a lock over
+everything, a missing keyring over the signature errors it causes). It is
+tested with recorded pacman failures (`tests/fixtures/pacman/fail-*.raw`)
+and snippets. `gui/failure_explanation` words it (translated) above the log
+in `PackageDetailsDialog` and `UpdatesWidget`, with a button for the safe
+fixes: `PackageManager::refreshKeyring()` (the helper's `RefreshKeyring`:
+`pacman -Sy --needed archlinux-keyring`, then `pacman -Su` only if that
+succeeded, in one operation so no partial upgrade is left), a repository
+upgrade, or `PackageManager::requestKeyringSetup()`, which emits
+`keyringSetupRequested()` for the keyring setup to handle (and returns
+false while nothing is connected, so the panel shows the `pacman-key`
+commands instead). To recognise a new failure, add its message to
+`operation_failure.cpp` with a test, then its text to `failure_explanation.cpp`.
+
 #### pacman_conf / progress_tracker
 Pure, dependency-free logic pulled out of GUI classes specifically so it can
 be unit tested: `pacman_conf` scans `pacman.conf` text for the state of
@@ -282,6 +302,7 @@ return plain data, with no Qt Widgets or I/O, for example:
 - `ProgressTracker` — progress reports and AUR stage lines → label text and bar value
 - `SystemChecks` — keyring, lock, package list and mirror checks on a temporary tree
   (fake `/proc`, file times set by the test)
+- `OperationFailures::classify` — a failed operation's log lines → why it failed
 
 `explorer_gui_tests` covers `ActionGate` on Qt's offscreen platform.
 
@@ -319,13 +340,15 @@ the integration test runs it against the real helper with a real makepkg.
 ## Privileges
 
 Explorer itself never runs as root. Root operations (repository installs,
-removals and upgrades, enabling or disabling `multilib`, `alg-repo`,
+removals and upgrades, updating `archlinux-keyring` followed by a full
+upgrade (`RefreshKeyring`), enabling or disabling `multilib`, `alg-repo`,
 `alg-settings` or `chaotic-aur` (including Chaotic-AUR's key, keyring and
 mirrorlist), removing a stale pacman lock, setting up a missing pacman
 keyring) are methods of `explorer-helper` on the
 system bus, authorized by polkit:
 
-- `org.arkalinuxgui.explorer.manage-packages` (`auth_admin_keep`)
+- `org.arkalinuxgui.explorer.manage-packages` (`auth_admin_keep`; also
+  `RefreshKeyring`, which installs and upgrades packages like `Upgrade`)
 - `org.arkalinuxgui.explorer.configure-repositories` (`auth_admin`)
 
 `cmake --install` installs the helper to `/usr/lib/explorer/`, together
