@@ -8,14 +8,17 @@
 #include "pkgbuild_review_dialog.h"
 #include "search_widget.h"
 #include "settings_widget.h"
+#include "system_check_strip.h"
 #include "updates_widget.h"
 #include "utils/version.h"
 #include <QAction>
 #include <QApplication>
 #include <QFile>
+#include <QHBoxLayout>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QVBoxLayout>
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent)
@@ -92,7 +95,26 @@ void MainWindow::setupUi()
     m_tabWidget->setTabPosition(QTabWidget::North);
     m_tabWidget->setMovable(false);
 
-    setCentralWidget(m_tabWidget.get());
+    // The system checks above the tabs; the strip hides itself when all pass.
+    auto* central = new QWidget(this);
+    auto* centralLayout = new QVBoxLayout(central);
+    centralLayout->setContentsMargins(0, 0, 0, 0);
+    centralLayout->setSpacing(0);
+    auto* stripLayout = new QHBoxLayout();
+    stripLayout->setContentsMargins(8, 6, 8, 2);
+    m_checkStrip = new SystemCheckStrip(central);
+    stripLayout->addWidget(m_checkStrip);
+    centralLayout->addLayout(stripLayout);
+    centralLayout->addWidget(m_tabWidget.get());
+    // The upgrade's progress is shown on the Updates page.
+    connect(m_checkStrip,
+            &SystemCheckStrip::systemUpdateStarted,
+            this,
+            [this]() { m_tabWidget->setCurrentWidget(m_updatesWidget); });
+    connect(m_settingsWidget, &SettingsWidget::multilibStatusChanged, m_checkStrip, &SystemCheckStrip::recheck);
+    connect(m_settingsWidget, &SettingsWidget::chaoticAurStatusChanged, m_checkStrip, &SystemCheckStrip::recheck);
+
+    setCentralWidget(central);
     createMenuBar();
 }
 

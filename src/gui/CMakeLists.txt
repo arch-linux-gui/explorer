@@ -2,10 +2,14 @@
 add_library(gui STATIC
     mainwindow.cpp
     mainwindow.h
+    action_gate.cpp
+    action_gate.h
     home_widget.cpp
     home_widget.h
     search_widget.cpp
     search_widget.h
+    system_check_strip.cpp
+    system_check_strip.h
     installed_widget.cpp
     installed_widget.h
     updates_widget.cpp

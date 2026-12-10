@@ -12,6 +12,7 @@ class SearchWidget;
 class InstalledWidget;
 class UpdatesWidget;
 class SettingsWidget;
+class SystemCheckStrip;
 class AurPipelineBackend;
 class PkgbuildReviewDialog;
 struct AurReview;
@@ -48,6 +49,8 @@ private:
     InstalledWidget* m_installedWidget = nullptr;
     UpdatesWidget* m_updatesWidget = nullptr;
     SettingsWidget* m_settingsWidget = nullptr;
+    // Owned by the central widget.
+    SystemCheckStrip* m_checkStrip = nullptr;
 
     QPointer<AurPipelineBackend> m_aurBackend;
     QPointer<PkgbuildReviewDialog> m_reviewDialog;
