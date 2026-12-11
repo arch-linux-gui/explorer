@@ -1,5 +1,6 @@
 #include "package_details_dialog.h"
 #include "../core/alpm_wrapper.h"
+#include "../core/app_launcher.h"
 #include "../core/package_manager.h"
 #include "../core/partial_upgrade.h"
 #include "../core/safe_link.h"
@@ -26,6 +27,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScrollArea>
+#include <QStandardPaths>
 #include <QTextCursor>
 #include <QTextEdit>
 #include <QUrl>
@@ -979,59 +981,38 @@ void PackageDetailsDialog::launchApplication()
         return;
     }
 
-    // Launch the application using gtk-launch or similar
-    QProcess* process = new QProcess(this);
-
-    // Try gtk-launch first (works on most desktop environments)
-    QString baseName = QFileInfo(desktopFile).fileName();
-
-    connect(process,
-            QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-            this,
-            [this, process, baseName](int exitCode, QProcess::ExitStatus exitStatus)
-            {
-                process->deleteLater();
-
-                if (exitCode != 0 || exitStatus != QProcess::NormalExit)
-                {
-                    spdlog::error("{}", (QString("Failed to launch application: %1").arg(baseName)).toStdString());
-                    QMessageBox::warning(this,
-                                         "Launch Failed",
-                                         QString("Failed to launch %1.\n"
-                                                 "Exit code: %2")
-                                             .arg(m_info.name)
-                                             .arg(exitCode));
-                }
-                else
-                {
-                    spdlog::info("{}", (QString("Successfully launched: %1").arg(baseName)).toStdString());
-                }
-            });
-
-    // Try gtk-launch first
-    process->start("gtk-launch", QStringList() << baseName);
-
-    // If gtk-launch doesn't start, try alternative methods
-    if (!process->waitForStarted(1000))
+    const auto command = AppLauncher::commandFor(
+        desktopFile, [](const QString& name) { return QStandardPaths::findExecutable(name); });
+    if (!command)
     {
-        // Try dex (Desktop Entry Execution)
-        process->start("dex", QStringList() << desktopFile);
-
-        if (!process->waitForStarted(1000))
-        {
-            // Try exo-open (XFCE)
-            process->start("exo-open", QStringList() << desktopFile);
-
-            if (!process->waitForStarted(1000))
-            {
-                // Last resort: try to parse and execute the Exec line
-                process->deleteLater();
-                QMessageBox::warning(this,
-                                     "Launch Failed",
-                                     "Could not find a suitable desktop file launcher.\n"
-                                     "Please install gtk-launch, dex, or exo-open.");
-                spdlog::error("No desktop file launcher available");
-            }
-        }
+        spdlog::error("No desktop file launcher available for {}", desktopFile.toStdString());
+        QMessageBox::warning(this,
+                             tr("Launch Failed"),
+                             tr("Could not find a program to start %1.\nPlease install one of: %2.")
+                                 .arg(m_info.name, AppLauncher::launcherNames().join(QStringLiteral(", "))));
+        return;
     }
+
+    // Detached, so the application inherits Explorer's stdout and stderr
+    // instead of a pipe that closes when the launcher exits (SIGPIPE killed
+    // Blender on its first write), and keeps running after Explorer quits.
+    QProcess launcher;
+    launcher.setProgram(command->program);
+    launcher.setArguments(command->arguments);
+    launcher.setStandardInputFile(QProcess::nullDevice());
+    if (!launcher.startDetached())
+    {
+        spdlog::error("Failed to start {} for {}: {}",
+                      command->program.toStdString(),
+                      desktopFile.toStdString(),
+                      launcher.errorString().toStdString());
+        QMessageBox::warning(
+            this, tr("Launch Failed"), tr("Failed to launch %1.\n%2").arg(m_info.name, launcher.errorString()));
+        return;
+    }
+
+    spdlog::info("Launched {} with {} {}",
+                 m_info.name.toStdString(),
+                 command->program.toStdString(),
+                 command->arguments.join(QLatin1Char(' ')).toStdString());
 }

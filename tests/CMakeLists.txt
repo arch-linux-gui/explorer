@@ -4,6 +4,7 @@
 # against the real explorer-helper in the integration test below.
 add_executable(explorer_tests
     test_alpm_wrapper.cpp
+    test_app_launcher.cpp
     test_atomic_file.cpp
     test_aur_build_job.cpp
     test_aur_client.cpp

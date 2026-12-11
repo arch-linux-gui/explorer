@@ -5,6 +5,8 @@
 add_library(core STATIC
     alpm_config.cpp
     alpm_config.h
+    app_launcher.cpp
+    app_launcher.h
     aur_backend.h
     aur_pipeline_backend.cpp
     aur_pipeline_backend.h
