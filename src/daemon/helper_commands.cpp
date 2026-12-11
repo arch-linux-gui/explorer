@@ -1,5 +1,6 @@
 #include "helper_commands.h"
 
+#include "chaotic_aur.h"
 #include "core/package_commands.h"
 
 namespace HelperCommands
@@ -25,7 +26,7 @@ bool validatePackageNames(const QStringList& names, QString& error)
 
 QStringList install(const QStringList& names, bool asDeps)
 {
-    QStringList args { QStringLiteral("-S"), QStringLiteral("--noconfirm") };
+    QStringList args { QStringLiteral("-S"), QStringLiteral("--noconfirm"), QStringLiteral("--needed") };
     if (asDeps)
     {
         args << QStringLiteral("--asdeps");
@@ -46,6 +47,19 @@ QStringList upgrade()
     return { QStringLiteral("-Syu"), QStringLiteral("--noconfirm") };
 }
 
+QStringList upgradeAndInstall(const QStringList& names)
+{
+    return QStringList {
+        QStringLiteral("-Syu"), QStringLiteral("--noconfirm"), QStringLiteral("--needed"), QStringLiteral("--")
+    }
+    + names;
+}
+
+QStringList markAsDependencies(const QStringList& names)
+{
+    return QStringList { QStringLiteral("-D"), QStringLiteral("--asdeps"), QStringLiteral("--") } + names;
+}
+
 QStringList installFiles(const QStringList& files, bool asDeps)
 {
     QStringList args { QStringLiteral("-U"), QStringLiteral("--noconfirm") };
@@ -56,21 +70,28 @@ QStringList installFiles(const QStringList& files, bool asDeps)
     return args << QStringLiteral("--") << files;
 }
 
-QStringList installChaoticKeyring()
-{
-    return { QStringLiteral("-S"), QStringLiteral("--needed"),        QStringLiteral("--noconfirm"),
-             QStringLiteral("--"), QStringLiteral("chaotic-keyring"), QStringLiteral("chaotic-mirrorlist") };
-}
-
 bool isConfigurableRepository(const QString& repository)
 {
-    return repository == QLatin1String("multilib") || repository == QLatin1String("chaotic-aur");
+    return !defaultSectionBody(repository).isEmpty();
 }
 
-QString defaultInclude(const QString& repository)
+QStringList defaultSectionBody(const QString& repository)
 {
-    return repository == QLatin1String("chaotic-aur") ? QStringLiteral("/etc/pacman.d/chaotic-mirrorlist")
-                                                      : QStringLiteral("/etc/pacman.d/mirrorlist");
+    if (repository == QLatin1String("multilib"))
+    {
+        return { QStringLiteral("Include = /etc/pacman.d/mirrorlist") };
+    }
+    if (repository == QLatin1String(ChaoticAur::repository))
+    {
+        return ChaoticAur::sectionBody();
+    }
+    if (repository == QLatin1String("alg-repo") || repository == QLatin1String("alg-settings"))
+    {
+        // pacman expands $repo and $arch itself.
+        return { QStringLiteral("SigLevel = Optional TrustedOnly"),
+                 QStringLiteral("Server = https://arch-linux-gui.github.io/$repo/$arch") };
+    }
+    return { };
 }
 
 }  // namespace HelperCommands

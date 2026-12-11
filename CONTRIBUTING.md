@@ -50,8 +50,8 @@ Contributions are welcome and appreciated! To contribute:
 │   │   ├── package_manager.h
 │   │   ├── pacman_conf.cpp
 │   │   ├── pacman_conf.h
-│   │   ├── progress_parser.cpp
-│   │   ├── progress_parser.h
+│   │   ├── progress_tracker.cpp
+│   │   ├── progress_tracker.h
 │   │   └── CMakeLists.txt
 │   ├── gui
 │   │   ├── home_widget.cpp
@@ -82,7 +82,7 @@ Contributions are welcome and appreciated! To contribute:
 ├── tests
 │   ├── test_aur_helper.cpp
 │   ├── test_pacman_conf.cpp
-│   ├── test_progress_parser.cpp
+│   ├── test_progress_tracker.cpp
 │   └── CMakeLists.txt
 └── TODO.md
 
@@ -120,30 +120,114 @@ Asynchronous client of the `org.arkalinuxgui.Explorer1` D-Bus interface
 `operationStarted`, `operationOutput` lines and one `operationFinished`;
 refusals (not authorized, busy, invalid argument, helper not installed)
 arrive as `requestFailed` with a user-facing message. `SettingsWidget` has
-its own instance for repository changes and the stale-lock removal.
+its own instance for repository changes and the stale-lock removal;
+`SystemCheckStrip` has one for `InitializeKeyring` and `RemoveStaleLock`.
 
 ### explorer-helper (src/daemon)
 The root D-Bus helper. It is D-Bus activated on the system bus, checks
 polkit before every method, validates package names, builds pacman's argv
 itself (`--` before targets, never a shell), sends output only to the
-caller, and exits when idle. `helper_core` holds its D-Bus-free logic and
+caller, and exits when idle. `chaotic_aur.{h,cpp}` holds the Chaotic-AUR
+setup that enabling `chaotic-aur` runs every time, after Chaotic-AUR's
+instructions: the pinned key fingerprint, keyserver and package URLs, the
+`pacman-key --recv-keys`/`--finger`/`--lsign-key` and `pacman -U` argv,
+and the check that the received key has the pinned fingerprint.
+`keyring_setup` holds `InitializeKeyring`'s `pacman-key --init`/`--populate`
+steps and when it is refused (`pacman-init.service` running, `db.lck`
+present); `stale_lock` removes `db.lck` only if it is a regular file and no
+pacman runs. `helper_core` holds its D-Bus-free logic and
 is unit tested; `tests/test_helper_integration.cpp` runs the binary end to
 end on a session bus. `--session-bus` and the `EXPLORER_HELPER_*`
 variables exist for tests only, are ignored on the system bus, and
 `--session-bus` is refused as root.
 
-#### pacman_conf / progress_parser
+#### Operation progress
+explorer-helper runs pacman on a pseudo-terminal (`daemon/pseudo_terminal`)
+in the C.UTF-8 locale, so pacman draws its progress bars and writes its
+output as it happens (to a pipe it writes in blocks: nothing of a download
+arrived until it was over). `daemon/pacman_output` turns that stream into
+log lines without the bars, and into an `OperationProgress`
+(`core/operation_progress.h`): the phase, item i of n, and an overall
+percentage that weights the phases (downloads 60, checks 10, package
+changes 20, hooks 5; a removal is changes 90, hooks 10) and never goes
+back. The helper sends it as the `OperationProgress` D-Bus signal whenever
+it changes. In the GUI, `ProgressTracker` turns reports into the label text
+and the bar (indeterminate until the total is known; it only moves
+forward), and `gui/progress_view.h` applies that to the widgets. The parser
+is tested with recorded pacman output in `tests/fixtures/pacman`.
+
+AUR operations have no pacman progress of their own. `core/aur_progress`
+(`AurProgress`) splits one into weighted segments once its plan is known
+(resolving and review 1, repository dependencies 2, then per AUR base:
+build 6, install 1; `upgradeAll()` gives `pacman -Syu` the first 50%). The
+helper steps forward the helper's `OperationProgress` into their segment;
+fetching and makepkg are indeterminate, and a build shows makepkg's
+current `==> ` stage. `AurPipelineBackend` emits the result as
+`AurBackend::progress(text, percent)`, `PackageManager` as
+`operationStatus()`, and `ProgressTracker::onStatus()` applies it.
+
+The operation logs (`gui/operation_log_view`) are a `QPlainTextEdit`
+capped at 5000 lines, filled every 100 ms in one insertion, following new
+output only when scrolled to the bottom. `core/operation_log`
+(`OperationLog`) keeps the whole output of the last operation for **Copy
+Log** and **Save Log...**.
+
+The helper logs each operation's timings to the journal (`journalctl -u
+explorer-helper -o short-precise`): when pacman starts, its first output,
+each phase, and when it exits, in milliseconds since the request was
+authorized.
+
+#### Failed operations
+`core/operation_failure` classifies a failed operation from its log lines
+(pacman's C-locale messages) into an `OperationFailure`: the kind (keyring
+not set up, signature problem, database locked, download failed,
+conflicting files, broken or unsatisfiable dependencies, package conflicts,
+target not found, disk full, or Unknown) and the packages, files, lock file
+or partition named. When several show, the root cause wins (a lock over
+everything, a missing keyring over the signature errors it causes). It is
+tested with recorded pacman failures (`tests/fixtures/pacman/fail-*.raw`)
+and snippets. `gui/failure_explanation` words it (translated) above the log
+in `PackageDetailsDialog` and `UpdatesWidget`, with a button for the safe
+fixes: `PackageManager::refreshKeyring()` (the helper's `RefreshKeyring`:
+`pacman -Sy --needed archlinux-keyring`, then `pacman -Su` only if that
+succeeded, in one operation so no partial upgrade is left), a repository
+upgrade, or `PackageManager::requestKeyringSetup()`, which emits
+`keyringSetupRequested()` for the keyring setup to handle (and returns
+false while nothing is connected, so the panel shows the `pacman-key`
+commands instead). To recognise a new failure, add its message to
+`operation_failure.cpp` with a test, then its text to `failure_explanation.cpp`.
+
+#### pacman_conf / progress_tracker
 Pure, dependency-free logic pulled out of GUI classes specifically so it can
-be unit tested: `pacman_conf` scans `pacman.conf` text for `[multilib]`/
-`[chaotic-aur]` section state (`SettingsWidget` reads the file and calls
-into it); `progress_parser` turns raw pacman/makepkg output lines into a
-`ProgressParseResult` (`PackageDetailsDialog` applies the result to its
+be unit tested: `pacman_conf` scans `pacman.conf` text for the state of
+a repository section such as `[multilib]` or `[alg-repo]` (`SettingsWidget` reads the file and calls
+into it); `progress_tracker` decides what an operation's progress label and
+bar show (`PackageDetailsDialog` and `UpdatesWidget` apply it to their
 widgets). When adding logic to a GUI class, prefer this pattern — a free
 function in `core` taking plain data in and returning plain data out — over
 burying it in a slot that touches widgets directly, so it stays testable.
 
+#### System checks
+`core/system_checks` decides, unprivileged, whether packages can be
+installed: the keyring (`<GpgDir>/pubring.gpg` or `pubring.kbx`, not
+empty; "preparing" while `pacman-init.service` is starting or queued,
+asked over D-Bus by `core/systemd_unit`), the lock (`<DBPath>/db.lck`,
+with `ProcScan` telling a running pacman from a stale lock), the package
+lists (`<DBPath>/sync/<repo>.db` for every enabled repository: missing
+blocks, the newest one older than the Settings threshold warns) and the
+mirrors (an active `Server` line for every enabled repository, its own or
+in an `Include` file). `takeSnapshot()` does the file reads with paths from
+`SystemChecks::Paths`; everything else is pure and gives one `Result` per
+check. `gui/system_check_strip` runs it on the thread pool and shows it;
+`gui/action_gate` disables guarded Install/Remove/Update buttons while
+`blockingReason()` names a reason. Never-downloaded lists do not block
+upgrades, since `pacman -Syu` is what downloads them. New package action
+buttons should be guarded with `ActionGate::instance().guard(button,
+operation)`.
+
 ### GUI Components
 - **MainWindow**: Tabbed interface container
+- **SystemCheckStrip**: The system checks above the tabs, with their fixes
 - **HomeWidget**: Featured packages display
 - **SearchWidget**: Package search with filtering
 - **InstalledWidget**: Installed package browser
@@ -227,12 +311,24 @@ free functions that take plain data (a `QJsonObject`, a `QString`) and
 return plain data, with no Qt Widgets or I/O, for example:
 
 - `AurHelper::parseAurPackage` — AUR JSON → `PackageInfo`
-- `PacmanConf::isMultilibEnabled` / `isChaoticAurEnabled` — `pacman.conf`
-  section-state parsing
-- `parseOperationProgress` — pacman/makepkg output line → `ProgressParseResult`
+- `PacmanConf::isRepositoryEnabled` — `pacman.conf` section-state parsing
+- `PacmanConfEdit::setRepositoryEnabled` — enabling or disabling a section,
+  given the lines a new section gets (`HelperCommands::defaultSectionBody`)
+- `PacmanOutput` — pacman's terminal output → log lines and `OperationProgress`
+- `ProgressTracker` — progress reports and AUR stage lines → label text and bar value
+- `SystemChecks` — keyring, lock, package list and mirror checks on a temporary tree
+  (fake `/proc`, file times set by the test)
+- `OperationFailures::classify` — a failed operation's log lines → why it failed
+- `AurProgress` — AUR pipeline stages and helper reports → weighted overall progress
+- `OperationLog` — operation output → log lines, batches for the view, the whole log
+- `PartialUpgrade::planRepoInstall` — pending updates → plain install or `-Syu --needed -- <pkg>`
+- `PartialUpgrade::planSingleUpdate` — "Update" on one package → AUR rebuild, plain `-Syu`, or `-Syu` after asking
+- `PartialUpgrade::planAurDependencies` — an AUR plan's repository packages and pending updates → `-S --asdeps` or ask, then `UpgradeAndInstallDeps`
+
+`explorer_gui_tests` covers `ActionGate` on Qt's offscreen platform.
 
 When you add a test-worthy piece of logic to a GUI class, pull it out the
-same way (see [pacman_conf / progress_parser](#pacman_conf--progress_parser)
+same way (see [pacman_conf / progress_tracker](#pacman_conf--progress_tracker)
 above) rather than writing it inline in a slot.
 
 `BUILD_TESTING` (from CMake's built-in `CTest` module, default `ON`) gates
@@ -248,11 +344,21 @@ Explorer builds AUR packages itself; there is no yay/paru dependency.
    clones (or pulls) `~/.cache/explorer/aur/<pkgbase>` and reads the
    committed `.SRCINFO` (never `makepkg --printsrcinfo`, which would run the
    PKGBUILD); `planAurBuild()` is re-run until nothing is missing.
-2. **Reviewing**: `reviewRequested(AurReview)` for every base in build
+2. **Confirming the upgrade** (only if the plan needs repository packages
+   and repository updates are pending, `PartialUpgrade::planAurDependencies`;
+   never during `upgradeAll()`): `upgradeConfirmationRequested()`;
+   `MainWindow` opens the "Updates are pending" box and answers
+   `acceptUpgrade(id)`/`rejectUpgrade(id)`. Installing the dependencies with
+   `pacman -S` from the newer databases would be a partial upgrade.
+3. **Reviewing**: `reviewRequested(AurReview)` for every base in build
    order, the first one with the plan summary; `MainWindow` shows a
    `PkgbuildReviewDialog` and answers `acceptReview(id)`/`rejectReview(id)`.
    Nothing is installed or built before every PKGBUILD is approved.
-3. One helper `Install(repoPackages, asDeps=true)`, then for each base:
+4. One helper `Install(repoPackages, asDeps=true)` (`pacman -S --needed`),
+   or after an accepted upgrade `UpgradeAndInstallDeps(repoPackages)`
+   (`pacman -Syu --needed -- <deps>`, then `pacman -D --asdeps -- <deps>`;
+   not `--asdeps` on the `-Syu`, which would mark every upgraded package as
+   a dependency), then for each base:
    re-check its dependencies, `makepkg --noconfirm` (no `-s`, as the user),
    `InstallBuilt(fds, asDeps)` with only the requested split packages.
 
@@ -265,11 +371,19 @@ the integration test runs it against the real helper with a real makepkg.
 ## Privileges
 
 Explorer itself never runs as root. Root operations (repository installs,
-removals and upgrades, enabling or disabling `multilib`/`chaotic-aur`,
-removing a stale pacman lock) are methods of `explorer-helper` on the
+removals and upgrades, `UpgradeAndInstall`, the single `pacman -Syu
+--needed -- <pkg>` transaction for installing while updates are pending,
+`UpgradeAndInstallDeps`, the same for an AUR build's repository
+dependencies followed by `pacman -D --asdeps` for them,
+updating `archlinux-keyring` followed by a full
+upgrade (`RefreshKeyring`), enabling or disabling `multilib`, `alg-repo`,
+`alg-settings` or `chaotic-aur` (including Chaotic-AUR's key, keyring and
+mirrorlist), removing a stale pacman lock, setting up a missing pacman
+keyring) are methods of `explorer-helper` on the
 system bus, authorized by polkit:
 
-- `org.arkalinuxgui.explorer.manage-packages` (`auth_admin_keep`)
+- `org.arkalinuxgui.explorer.manage-packages` (`auth_admin_keep`; also
+  `RefreshKeyring`, which installs and upgrades packages like `Upgrade`)
 - `org.arkalinuxgui.explorer.configure-repositories` (`auth_admin`)
 
 `cmake --install` installs the helper to `/usr/lib/explorer/`, together

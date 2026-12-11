@@ -10,6 +10,7 @@
 #include <QDBusServiceWatcher>
 #include <QMetaObject>
 
+#include <algorithm>
 #include <limits>
 #include <utility>
 
@@ -75,7 +76,13 @@ void HelperClient::subscribe()
                                  interface,
                                  QStringLiteral("OperationFinished"),
                                  this,
-                                 SLOT(onOperationFinishedSignal(QString, bool, QString))))
+                                 SLOT(onOperationFinishedSignal(QString, bool, QString)))
+        || !m_connection.connect(service,
+                                 path,
+                                 interface,
+                                 QStringLiteral("OperationProgress"),
+                                 this,
+                                 SLOT(onOperationProgressSignal(QString, QString, int, int, int, QString))))
     {
         spdlog::error("Could not subscribe to explorer-helper signals");
     }
@@ -101,6 +108,21 @@ HelperClient::RequestId HelperClient::upgrade()
     return call(QStringLiteral("Upgrade"), { }, ReplyKind::OperationId);
 }
 
+HelperClient::RequestId HelperClient::refreshKeyring()
+{
+    return call(QStringLiteral("RefreshKeyring"), { }, ReplyKind::OperationId);
+}
+
+HelperClient::RequestId HelperClient::upgradeAndInstall(const QStringList& names)
+{
+    return call(QStringLiteral("UpgradeAndInstall"), { names }, ReplyKind::OperationId);
+}
+
+HelperClient::RequestId HelperClient::upgradeAndInstallDeps(const QStringList& names)
+{
+    return call(QStringLiteral("UpgradeAndInstallDeps"), { names }, ReplyKind::OperationId);
+}
+
 HelperClient::RequestId HelperClient::installBuilt(const QList<QDBusUnixFileDescriptor>& packageFiles, bool asDeps)
 {
     return call(QStringLiteral("InstallBuilt"), { QVariant::fromValue(packageFiles), asDeps }, ReplyKind::OperationId);
@@ -119,6 +141,11 @@ HelperClient::RequestId HelperClient::cancel(const QString& operationId)
 HelperClient::RequestId HelperClient::removeStaleLock()
 {
     return call(QStringLiteral("RemoveStaleLock"), { }, ReplyKind::Bool);
+}
+
+HelperClient::RequestId HelperClient::initializeKeyring()
+{
+    return call(QStringLiteral("InitializeKeyring"), { }, ReplyKind::OperationId);
 }
 
 HelperClient::RequestId HelperClient::call(const QString& method, const QVariantList& arguments, ReplyKind kind)
@@ -239,6 +266,28 @@ void HelperClient::onOperationOutputSignal(const QString& operationId, const QSt
     {
         m_earlySignals << EarlySignal { .operationId = operationId, .finished = false, .success = false, .text = line };
     }
+}
+
+void HelperClient::onOperationProgressSignal(const QString& operationId,
+                                             const QString& phase,
+                                             int percent,
+                                             int current,
+                                             int total,
+                                             const QString& item)
+{
+    // A report replaces the one before it, so one that arrives before the
+    // operation id is known can be dropped.
+    if (!m_activeOperations.contains(operationId))
+    {
+        return;
+    }
+    OperationProgress progress;
+    progress.phase = OperationProgressText::phaseFromName(phase);
+    progress.percent = std::clamp(percent, -1, 100);
+    progress.current = std::max(current, 0);
+    progress.total = std::max(total, 0);
+    progress.item = item;
+    emit operationProgress(operationId, progress);
 }
 
 void HelperClient::onOperationFinishedSignal(const QString& operationId, bool success, const QString& message)

@@ -5,8 +5,9 @@
 // that bus: a stub polkit authority (allow/deny/hold configurable; it checks
 // the exact CheckAuthorization signature), the client that calls the helper,
 // and a second client that must not see the first one's signals. The helper
-// runs with --session-bus and a fake pacman script that logs its argv, so
-// nothing here touches the host's pacman, /etc or the system bus.
+// runs with --session-bus and fake pacman and pacman-key scripts that log
+// their argv, so nothing here touches the host's pacman, its keyring, /etc or
+// the system bus.
 #include "../src/core/aur_backend.h"
 #include "../src/core/aur_pipeline_backend.h"
 #include "../src/core/helper_client.h"
@@ -22,6 +23,7 @@
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
 #include <QDBusMetaType>
+#include <QDBusObjectPath>
 #include <QDBusPendingCall>
 #include <QDBusUnixFileDescriptor>
 #include <QDBusVirtualObject>
@@ -68,7 +70,9 @@ Include = /etc/pacman.d/mirrorlist
 // Logs each invocation's argv (one argument per line, between CALL and END)
 // to $dir/calls, prints two lines, and behaves according to files in $dir:
 // "hold" keeps it running until SIGINT or until the file is removed,
-// "exitcode" sets the exit status. For -U it also records the staged files'
+// "exitcode" sets the exit status, "progress" is printed first (pacman's
+// progress bars). If stdout and stderr are a terminal, "terminal" records
+// that and the locale. For -U it also records the staged files'
 // checksums and their directory's mode.
 const char fakePacmanTemplate[] = R"SH(#!/bin/bash
 dir='@DIR@'
@@ -89,6 +93,10 @@ if [ "$1" = "-U" ]; then
     done
 fi
 trap 'echo interrupted; echo SIGINT >> "$dir/signals"; exit 130' INT
+if [ -t 1 ] && [ -t 2 ]; then
+    echo "terminal LC_ALL=$LC_ALL" > "$dir/terminal"
+fi
+[ -e "$dir/progress" ] && cat "$dir/progress"
 echo "fake pacman: line 1"
 echo "fake pacman: line 2"
 for _ in $(seq 1 400); do
@@ -97,6 +105,31 @@ for _ in $(seq 1 400); do
 done
 if [ -e "$dir/exitcode" ]; then
     exit "$(cat "$dir/exitcode")"
+fi
+exit 0
+)SH";
+
+// Logs each invocation's argv like the fake pacman, to $dir/keycalls. For
+// --finger it prints $dir/finger, or else gpg's listing of Chaotic-AUR's
+// key; "keyexitcode" sets the exit status.
+const char fakePacmanKeyTemplate[] = R"SH(#!/bin/bash
+dir='@DIR@'
+{
+    echo CALL
+    printf '%s\n' "$@"
+    echo END
+} >> "$dir/keycalls"
+if [ "$1" = "--finger" ]; then
+    if [ -e "$dir/finger" ]; then
+        cat "$dir/finger"
+    else
+        echo 'pub   rsa2048 2018-10-20 [SC]'
+        echo '      EF92 5EA6 0F33 D0CB 85C4  4AD1 3056 5138 87B7 8AEB'
+        echo 'uid           [  full  ] Pedro Henrique Lara Campos <root@pedrohlc.com>'
+    fi
+fi
+if [ -e "$dir/keyexitcode" ]; then
+    exit "$(cat "$dir/keyexitcode")"
 fi
 exit 0
 )SH";
@@ -228,6 +261,67 @@ private:
     }
 
     QList<QDBusMessage> m_held;
+};
+
+// Stands in for systemd's Manager.GetUnit and the unit's Properties.GetAll,
+// for one unit, on its own connection named org.freedesktop.systemd1.
+class SystemdStub : public QDBusVirtualObject
+{
+public:
+    SystemdStub(const QString& unit, const QString& activeState)
+        : m_unit(unit)
+        , m_activeState(activeState)
+        , m_connection(QDBusConnection::connectToBus(QDBusConnection::SessionBus, "systemd-stub"))
+    {
+        REQUIRE(m_connection.isConnected());
+        REQUIRE(m_connection.registerVirtualObject(managerPath, this, QDBusConnection::SubPath));
+        REQUIRE(m_connection.registerService("org.freedesktop.systemd1"));
+    }
+
+    SystemdStub(const SystemdStub&) = delete;
+    SystemdStub& operator=(const SystemdStub&) = delete;
+
+    ~SystemdStub() override
+    {
+        m_connection.unregisterService("org.freedesktop.systemd1");
+        m_connection.unregisterObject(managerPath, QDBusConnection::UnregisterTree);
+        QDBusConnection::disconnectFromBus("systemd-stub");
+    }
+
+    QString introspect(const QString&) const override { return { }; }
+
+    bool handleMessage(const QDBusMessage& message, const QDBusConnection& connection) override
+    {
+        if (message.path() == managerPath && message.member() == "GetUnit")
+        {
+            ++getUnitCalls;
+            if (message.arguments().value(0).toString() != m_unit)
+            {
+                connection.send(message.createErrorReply("org.freedesktop.systemd1.NoSuchUnit", "not loaded"));
+                return true;
+            }
+            connection.send(message.createReply(QVariant::fromValue(QDBusObjectPath(unitPath))));
+            return true;
+        }
+        if (message.path() == unitPath && message.member() == "GetAll"
+            && message.arguments().value(0).toString() == "org.freedesktop.systemd1.Unit")
+        {
+            const QVariantMap properties { { "ActiveState", m_activeState }, { "Id", m_unit } };
+            connection.send(message.createReply(QVariant::fromValue(properties)));
+            return true;
+        }
+        return false;
+    }
+
+    int getUnitCalls = 0;
+
+private:
+    static constexpr char managerPath[] = "/org/freedesktop/systemd1";
+    static constexpr char unitPath[] = "/org/freedesktop/systemd1/unit/stub_2eservice";
+
+    QString m_unit;
+    QString m_activeState;
+    QDBusConnection m_connection;
 };
 
 // ---------------------------------------------------------------------------
@@ -377,6 +471,10 @@ public:
         script.replace("@DIR@", QFile::encodeName(m_dir.path()));
         writeFile(path("fake-pacman"), script);
         REQUIRE(QFile::setPermissions(path("fake-pacman"), QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+        QByteArray keyScript = fakePacmanKeyTemplate;
+        keyScript.replace("@DIR@", QFile::encodeName(m_dir.path()));
+        writeFile(path("fake-pacman-key"), keyScript);
+        REQUIRE(QFile::setPermissions(path("fake-pacman-key"), QFileDevice::ReadOwner | QFileDevice::ExeOwner));
 
         static int counter = 0;
         m_polkitName = QString("polkit-stub-%1").arg(++counter);
@@ -387,6 +485,7 @@ public:
 
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
         env.insert("EXPLORER_HELPER_PACMAN", path("fake-pacman"));
+        env.insert("EXPLORER_HELPER_PACMAN_KEY", path("fake-pacman-key"));
         env.insert("EXPLORER_HELPER_PACMAN_CONF", path("pacman.conf"));
         env.insert("EXPLORER_HELPER_DBPATH", path("db"));
         env.insert("EXPLORER_HELPER_STAGING_DIR", path("staging"));
@@ -435,10 +534,14 @@ public:
     QString path(const QString& name) const { return m_dir.filePath(name); }
 
     // Each fake pacman invocation's argv.
-    QList<QStringList> pacmanCalls() const
+    QList<QStringList> pacmanCalls() const { return calls("calls"); }
+    // Each fake pacman-key invocation's argv.
+    QList<QStringList> pacmanKeyCalls() const { return calls("keycalls"); }
+
+    QList<QStringList> calls(const QString& log) const
     {
         QList<QStringList> calls;
-        const QStringList lines = QString::fromUtf8(readFile(path("calls"))).split('\n');
+        const QStringList lines = QString::fromUtf8(readFile(path(log))).split('\n');
         QStringList current;
         bool inCall = false;
         for (const QString& line : lines)
@@ -554,7 +657,7 @@ TEST_CASE("Authorized Install runs pacman -S -- name and signals only its caller
     REQUIRE(finished.success);
     REQUIRE(finished.message.isEmpty());
     REQUIRE(f.client->outputLines(id) == QStringList { "fake pacman: line 1", "fake pacman: line 2" });
-    REQUIRE(f.pacmanCalls() == QList<QStringList> { { "-S", "--noconfirm", "--", "vim" } });
+    REQUIRE(f.pacmanCalls() == QList<QStringList> { { "-S", "--noconfirm", "--needed", "--", "vim" } });
 
     REQUIRE(f.polkit.requests.size() == 1);
     const AuthorizationRequest& auth = f.polkit.requests.first();
@@ -571,7 +674,7 @@ TEST_CASE("Authorized Install runs pacman -S -- name and signals only its caller
 
     const QString deps = f.client->start("Install", { names({ "a", "b" }), true });
     REQUIRE(f.client->waitFinished(deps).success);
-    REQUIRE(f.pacmanCalls().last() == QStringList { "-S", "--noconfirm", "--asdeps", "--", "a", "b" });
+    REQUIRE(f.pacmanCalls().last() == QStringList { "-S", "--noconfirm", "--needed", "--asdeps", "--", "a", "b" });
 }
 
 TEST_CASE("Unauthorized calls get NotAuthorized and run nothing", "[integration]")
@@ -629,6 +732,43 @@ TEST_CASE("A failing pacman reports the output tail", "[integration]")
     REQUIRE_FALSE(finished.success);
     REQUIRE(finished.message.contains("fake pacman: line 2"));
     REQUIRE(finished.message.contains("exited with code 1"));
+}
+
+TEST_CASE("RefreshKeyring updates archlinux-keyring, then the whole system", "[integration]")
+{
+    HelperFixture f;
+    const QString id = f.client->start("RefreshKeyring");
+    const FinishedSignal finished = f.client->waitFinished(id);
+    REQUIRE(finished.success);
+    REQUIRE(
+        f.pacmanCalls()
+        == QList<QStringList> { { "-Sy", "--needed", "--noconfirm", "archlinux-keyring" }, { "-Su", "--noconfirm" } });
+    // Both runs' output belongs to the one operation.
+    REQUIRE(f.client->outputLines(id).size() == 4);
+    REQUIRE(f.polkit.requests.size() == 1);
+    REQUIRE(f.polkit.requests.first().actionId == HelperDBus::actionManagePackages);
+
+    SECTION("the system upgrade never runs when the keyring update fails")
+    {
+        writeFile(f.path("exitcode"), "1\n");
+        const FinishedSignal failed = f.client->waitFinished(f.client->start("RefreshKeyring"));
+        REQUIRE_FALSE(failed.success);
+        REQUIRE(failed.message.contains("pacman exited with code 1"));
+        REQUIRE(f.pacmanCalls().size() == 3);
+        REQUIRE(f.pacmanCalls().last() == QStringList { "-Sy", "--needed", "--noconfirm", "archlinux-keyring" });
+    }
+    SECTION("refused without authorization, and busy while another operation runs")
+    {
+        writeFile(f.path("hold"), "");
+        const QString held = f.client->start("Install", { names({ "vim" }), false });
+        REQUIRE(errorName(f.client->call("RefreshKeyring")) == HelperDBus::errorBusy);
+        QFile::remove(f.path("hold"));
+        REQUIRE(f.client->waitFinished(held).success);
+
+        f.polkit.mode = PolkitStub::Mode::Deny;
+        REQUIRE(errorName(f.client->call("RefreshKeyring")) == HelperDBus::errorNotAuthorized);
+        REQUIRE(f.pacmanCalls().size() == 3);
+    }
 }
 
 TEST_CASE("One operation at a time; Cancel sends SIGINT for the owner only", "[integration]")
@@ -692,19 +832,97 @@ TEST_CASE("SetRepositoryEnabled rewrites pacman.conf atomically with a backup", 
     REQUIRE(f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "multilib", false })).success);
     REQUIRE(readFile(conf) == stockPacmanConf.toUtf8());
 
-    // chaotic-aur: keyring and mirrorlist first, then the section.
-    REQUIRE(f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "chaotic-aur", true })).success);
-    REQUIRE(
-        f.pacmanCalls()
-        == QList<QStringList> { { "-S", "--needed", "--noconfirm", "--", "chaotic-keyring", "chaotic-mirrorlist" } });
-    REQUIRE(PacmanConf::isChaoticAurEnabled(QString::fromUtf8(readFile(conf))));
+    // ALG's repositories get fixed sections appended, without running pacman.
+    REQUIRE(f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "alg-repo", true })).success);
+    REQUIRE(f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "alg-settings", true })).success);
+    const QString algSections = "\n[alg-repo]\nSigLevel = Optional TrustedOnly\n"
+                                "Server = https://arch-linux-gui.github.io/$repo/$arch\n"
+                                "\n[alg-settings]\nSigLevel = Optional TrustedOnly\n"
+                                "Server = https://arch-linux-gui.github.io/$repo/$arch\n";
+    REQUIRE(readFile(conf) == (stockPacmanConf + algSections).toUtf8());
+    REQUIRE(f.pacmanCalls().isEmpty());
+    REQUIRE(f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "alg-settings", false })).success);
+    REQUIRE_FALSE(PacmanConf::isRepositoryEnabled(QString::fromUtf8(readFile(conf)), "alg-settings"));
+    REQUIRE(PacmanConf::isRepositoryEnabled(QString::fromUtf8(readFile(conf)), "alg-repo"));
 
-    // If the keyring install fails, pacman.conf is left alone.
+    REQUIRE(f.pacmanKeyCalls().isEmpty());
+}
+
+TEST_CASE("Enabling chaotic-aur follows Chaotic-AUR's setup, on every run", "[integration]")
+{
+    HelperFixture f;
+    const QString conf = f.path("pacman.conf");
+    const QString key = "EF925EA60F33D0CB85C44AD13056513887B78AEB";
+    const QList<QStringList> keySteps { { "--recv-keys", key, "--keyserver", "keyserver.ubuntu.com" },
+                                        { "--finger", key },
+                                        { "--lsign-key", key } };
+    const QStringList install { "-U",
+                                "--needed",
+                                "--noconfirm",
+                                "--",
+                                "https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-keyring.pkg.tar.zst",
+                                "https://cdn-mirror.chaotic.cx/chaotic-aur/chaotic-mirrorlist.pkg.tar.zst" };
+
+    // Needs no other repository: key, keyring and mirrorlist come from
+    // Chaotic-AUR itself, then the section is appended.
+    REQUIRE(f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "chaotic-aur", true })).success);
+    REQUIRE(f.polkit.requests.last().actionId == HelperDBus::actionConfigureRepositories);
+    REQUIRE(f.pacmanKeyCalls() == keySteps);
+    REQUIRE(f.pacmanCalls() == QList<QStringList> { install });
+    REQUIRE(readFile(conf)
+            == (stockPacmanConf + "\n[chaotic-aur]\nInclude = /etc/pacman.d/chaotic-mirrorlist\n").toUtf8());
+
+    // Already enabled: the key is set up again (the keyring may be new).
+    REQUIRE(f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "chaotic-aur", true })).success);
+    REQUIRE(f.pacmanKeyCalls() == keySteps + keySteps);
+    REQUIRE(f.pacmanCalls() == QList<QStringList> { install, install });
+
     REQUIRE(f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "chaotic-aur", false })).success);
+    REQUIRE(f.pacmanKeyCalls().size() == 6);
     const QByteArray disabled = readFile(conf);
-    writeFile(f.path("exitcode"), "1\n");
-    REQUIRE_FALSE(f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "chaotic-aur", true })).success);
-    REQUIRE(readFile(conf) == disabled);
+    REQUIRE_FALSE(PacmanConf::isChaoticAurEnabled(QString::fromUtf8(disabled)));
+
+    SECTION("an unreachable keyserver stops the setup before anything is signed or installed")
+    {
+        writeFile(f.path("keyexitcode"), "2\n");
+        const FinishedSignal finished
+            = f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "chaotic-aur", true }));
+        REQUIRE_FALSE(finished.success);
+        REQUIRE(finished.message.contains("pacman-key exited with code 2"));
+        REQUIRE(finished.message.contains("Could not receive the Chaotic-AUR key"));
+        REQUIRE(f.pacmanKeyCalls().size() == 7);
+        REQUIRE(f.pacmanKeyCalls().last().first() == "--recv-keys");
+        REQUIRE(f.pacmanCalls().size() == 2);
+        REQUIRE(readFile(conf) == disabled);
+    }
+
+    SECTION("a key with another fingerprint is never signed")
+    {
+        writeFile(f.path("finger"),
+                  "pub   rsa2048 2024-01-01 [SC]\n"
+                  "      0000 0000 0000 0000 0000  0000 3056 5138 87B7 8AEB\n");
+        const FinishedSignal finished
+            = f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "chaotic-aur", true }));
+        REQUIRE_FALSE(finished.success);
+        REQUIRE(finished.message.contains("does not have the Chaotic-AUR fingerprint"));
+        REQUIRE(f.pacmanKeyCalls().size() == 8);
+        REQUIRE(f.pacmanKeyCalls().last().first() == "--finger");
+        REQUIRE(f.pacmanCalls().size() == 2);
+        REQUIRE(readFile(conf) == disabled);
+    }
+
+    SECTION("a failed keyring install leaves pacman.conf alone")
+    {
+        writeFile(f.path("exitcode"), "1\n");
+        const FinishedSignal finished
+            = f.client->waitFinished(f.client->start("SetRepositoryEnabled", { "chaotic-aur", true }));
+        REQUIRE_FALSE(finished.success);
+        REQUIRE(finished.message.contains("pacman exited with code 1"));
+        REQUIRE(finished.message.contains("Could not install chaotic-keyring and chaotic-mirrorlist"));
+        REQUIRE(f.pacmanKeyCalls().size() == 9);
+        REQUIRE(f.pacmanCalls().size() == 3);
+        REQUIRE(readFile(conf) == disabled);
+    }
 }
 
 TEST_CASE("InstallBuilt stages a real package privately and installs it with -U", "[integration]")
@@ -765,6 +983,63 @@ TEST_CASE("RemoveStaleLock only removes the lock when no pacman runs", "[integra
     QDir(f.path("proc/4242")).removeRecursively();
     REQUIRE(f.client->call("RemoveStaleLock").arguments() == QVariantList { true });
     REQUIRE_FALSE(QFile::exists(lock));
+}
+
+TEST_CASE("InitializeKeyring runs pacman-key --init, then --populate", "[integration]")
+{
+    HelperFixture f;
+    const QString id = f.client->start("InitializeKeyring");
+    const FinishedSignal finished = f.client->waitFinished(id);
+    INFO(finished.message.toStdString());
+    REQUIRE(finished.success);
+    REQUIRE(f.pacmanKeyCalls() == QList<QStringList> { { "--init" }, { "--populate" } });
+    REQUIRE(f.pacmanCalls().isEmpty());
+    REQUIRE(f.polkit.requests.size() == 1);
+    REQUIRE(f.polkit.requests.first().actionId == HelperDBus::actionManagePackages);
+
+    SECTION("a failed --init stops before --populate")
+    {
+        writeFile(f.path("keyexitcode"), "1");
+        const QString failedId = f.client->start("InitializeKeyring");
+        const FinishedSignal failed = f.client->waitFinished(failedId);
+        REQUIRE_FALSE(failed.success);
+        REQUIRE(failed.message.contains("pacman-key --init failed"));
+        REQUIRE(f.pacmanKeyCalls().size() == 3);
+        REQUIRE(f.pacmanKeyCalls().last() == QStringList { "--init" });
+    }
+}
+
+TEST_CASE("InitializeKeyring is refused while db.lck exists or pacman-init.service runs", "[integration]")
+{
+    HelperFixture f;
+
+    SECTION("lock")
+    {
+        writeFile(f.path("db/db.lck"), "");
+        const QDBusMessage reply = f.client->call("InitializeKeyring");
+        REQUIRE(errorName(reply) == HelperDBus::errorFailed);
+        REQUIRE(reply.errorMessage().contains("locked"));
+        REQUIRE(f.pacmanKeyCalls().isEmpty());
+    }
+
+    SECTION("pacman-init.service starting")
+    {
+        SystemdStub systemd("pacman-init.service", "activating");
+        const QDBusMessage reply = f.client->call("InitializeKeyring");
+        REQUIRE(errorName(reply) == HelperDBus::errorFailed);
+        REQUIRE(reply.errorMessage().contains("pacman-init.service"));
+        REQUIRE(systemd.getUnitCalls == 1);
+        REQUIRE(f.pacmanKeyCalls().isEmpty());
+    }
+
+    SECTION("pacman-init.service finished")
+    {
+        SystemdStub systemd("pacman-init.service", "active");
+        const QString id = f.client->start("InitializeKeyring");
+        REQUIRE(f.client->waitFinished(id).success);
+        REQUIRE(systemd.getUnitCalls == 1);
+        REQUIRE(f.pacmanKeyCalls().size() == 2);
+    }
 }
 
 TEST_CASE("The helper exits when idle", "[integration]")
@@ -915,6 +1190,65 @@ TEST_CASE("HelperClient: EXPLORER_HELPER_BUS selects the session bus", "[integra
     qputenv("EXPLORER_HELPER_BUS", "session");
 }
 
+TEST_CASE("UpgradeAndInstall runs one pacman -Syu --needed -- names transaction", "[integration]")
+{
+    HelperFixture f;
+    REQUIRE(errorName(f.client->call("UpgradeAndInstall", { names({ "--config=x" }) }))
+            == HelperDBus::errorInvalidArgument);
+    REQUIRE(errorName(f.client->call("UpgradeAndInstall", { names({ }) })) == HelperDBus::errorInvalidArgument);
+
+    HelperClient client(f.client->connection());
+    ClientEvents events(client);
+    REQUIRE(events.waitFinished(events.waitStarted(client.upgradeAndInstall({ "vim" }))).success);
+    REQUIRE(f.pacmanCalls() == QList<QStringList> { { "-Syu", "--noconfirm", "--needed", "--", "vim" } });
+    REQUIRE(f.polkit.requests.last().actionId == HelperDBus::actionManagePackages);
+}
+
+TEST_CASE("UpgradeAndInstallDeps upgrades with the dependencies, then marks only them as dependencies", "[integration]")
+{
+    HelperFixture f;
+    REQUIRE(errorName(f.client->call("UpgradeAndInstallDeps", { names({ "--asexplicit" }) }))
+            == HelperDBus::errorInvalidArgument);
+    REQUIRE(errorName(f.client->call("UpgradeAndInstallDeps", { names({ }) })) == HelperDBus::errorInvalidArgument);
+    REQUIRE(f.pacmanCalls().isEmpty());
+
+    HelperClient client(f.client->connection());
+    ClientEvents events(client);
+    const QString id = events.waitStarted(client.upgradeAndInstallDeps({ "cmake", "vim" }));
+    REQUIRE(events.waitFinished(id).success);
+    // No --asdeps on the -Syu: pacman would apply it to every upgraded package.
+    REQUIRE(f.pacmanCalls()
+            == QList<QStringList> { { "-Syu", "--noconfirm", "--needed", "--", "cmake", "vim" },
+                                    { "-D", "--asdeps", "--", "cmake", "vim" } });
+    // Both runs' output belongs to the one operation.
+    REQUIRE(events.lines(id).size() == 4);
+    REQUIRE(f.polkit.requests.size() == 1);
+    REQUIRE(f.polkit.requests.last().actionId == HelperDBus::actionManagePackages);
+
+    SECTION("nothing is marked when the upgrade fails")
+    {
+        writeFile(f.path("exitcode"), "1\n");
+        const FinishedSignal failed = events.waitFinished(events.waitStarted(client.upgradeAndInstallDeps({ "vim" })));
+        REQUIRE_FALSE(failed.success);
+        REQUIRE(failed.message.contains("exited with code 1"));
+        REQUIRE(f.pacmanCalls().size() == 3);
+        REQUIRE(f.pacmanCalls().last() == QStringList { "-Syu", "--noconfirm", "--needed", "--", "vim" });
+    }
+    SECTION("refused without authorization, and busy while another operation runs")
+    {
+        writeFile(f.path("hold"), "");
+        const QString held = f.client->start("Install", { names({ "vim" }), false });
+        REQUIRE(errorName(f.client->call("UpgradeAndInstallDeps", { names({ "vim" }) })) == HelperDBus::errorBusy);
+        QFile::remove(f.path("hold"));
+        REQUIRE(f.client->waitFinished(held).success);
+
+        f.polkit.mode = PolkitStub::Mode::Deny;
+        REQUIRE(errorName(f.client->call("UpgradeAndInstallDeps", { names({ "vim" }) }))
+                == HelperDBus::errorNotAuthorized);
+        REQUIRE(f.pacmanCalls().size() == 3);
+    }
+}
+
 TEST_CASE("HelperClient: install, remove and upgrade report output and results", "[integration][helper_client]")
 {
     HelperFixture f;
@@ -932,8 +1266,8 @@ TEST_CASE("HelperClient: install, remove and upgrade report output and results",
     REQUIRE(events.waitFinished(events.waitStarted(client.remove({ "vlc" }, true))).success);
     REQUIRE(events.waitFinished(events.waitStarted(client.upgrade())).success);
     REQUIRE(f.pacmanCalls()
-            == QList<QStringList> { { "-S", "--noconfirm", "--", "vim", "git" },
-                                    { "-S", "--noconfirm", "--asdeps", "--", "dep" },
+            == QList<QStringList> { { "-S", "--noconfirm", "--needed", "--", "vim", "git" },
+                                    { "-S", "--noconfirm", "--needed", "--asdeps", "--", "dep" },
                                     { "-Rs", "--noconfirm", "--", "vlc" },
                                     { "-Rdd", "--noconfirm", "--", "vlc" },
                                     { "-Syu", "--noconfirm" } });
@@ -944,6 +1278,19 @@ TEST_CASE("HelperClient: install, remove and upgrade report output and results",
     const FinishedSignal failed = events.waitFinished(events.waitStarted(client.install({ "vim" })));
     REQUIRE_FALSE(failed.success);
     REQUIRE(failed.message.contains("exited with code 1"));
+}
+
+TEST_CASE("HelperClient: refreshKeyring is one operation of two pacman runs", "[integration][helper_client]")
+{
+    HelperFixture f;
+    HelperClient client(f.client->connection());
+    ClientEvents events(client);
+
+    const QString id = events.waitStarted(client.refreshKeyring());
+    REQUIRE(events.waitFinished(id).success);
+    REQUIRE(events.lines(id).size() == 4);
+    REQUIRE(f.pacmanCalls().size() == 2);
+    REQUIRE_FALSE(client.hasActiveOperation());
 }
 
 TEST_CASE("HelperClient: refusals arrive as requestFailed with a clear error", "[integration][helper_client]")
@@ -1019,6 +1366,22 @@ TEST_CASE("HelperClient: repositories and the stale lock", "[integration][helper
     REQUIRE_FALSE(events.lockResults.value(noLock));
 }
 
+TEST_CASE("HelperClient: initializeKeyring is an operation, refused while locked", "[integration][helper_client]")
+{
+    HelperFixture f;
+    HelperClient client(f.client->connection());
+    ClientEvents events(client);
+
+    REQUIRE(events.waitFinished(events.waitStarted(client.initializeKeyring())).success);
+    REQUIRE(f.pacmanKeyCalls() == QList<QStringList> { { "--init" }, { "--populate" } });
+
+    writeFile(f.path("db/db.lck"), "");
+    const auto refused = client.initializeKeyring();
+    REQUIRE(events.waitFailed(refused) == HelperClient::RequestError::Failed);
+    REQUIRE(events.failureText.value(refused).contains("locked"));
+    REQUIRE(f.pacmanKeyCalls().size() == 2);
+}
+
 TEST_CASE("HelperClient: InstallBuilt passes package files", "[integration][helper_client]")
 {
     HelperFixture f;
@@ -1079,6 +1442,10 @@ struct ManagerEvents
                          [this](bool success, const QString& message) { completed << qMakePair(success, message); });
         QObject::connect(
             &manager, &PackageManager::operationError, &context, [this](const QString& error) { errors << error; });
+        QObject::connect(&manager,
+                         &PackageManager::operationProgress,
+                         &context,
+                         [this](const OperationProgress& report) { progress << report; });
     }
 
     bool waitDone() const
@@ -1091,6 +1458,7 @@ struct ManagerEvents
     QString output;
     QList<QPair<bool, QString>> completed;
     QStringList errors;
+    QList<OperationProgress> progress;
 };
 
 class FakeAurBackend : public AurBackend
@@ -1159,7 +1527,7 @@ TEST_CASE("PackageManager installs, removes and upgrades through the helper", "[
         REQUIRE(events.completed.first().first);
     }
     REQUIRE(f.pacmanCalls()
-            == QList<QStringList> { { "-S", "--noconfirm", "--", "vim" },
+            == QList<QStringList> { { "-S", "--noconfirm", "--needed", "--", "vim" },
                                     { "-Rdd", "--noconfirm", "--", "vlc" },
                                     { "-Syu", "--noconfirm" } });
 
@@ -1172,6 +1540,72 @@ TEST_CASE("PackageManager installs, removes and upgrades through the helper", "[
     REQUIRE(failed.completed.first().second.startsWith("Operation failed."));
     REQUIRE(failed.completed.first().second.contains("pacman exited with code 1"));
     REQUIRE(f.pacmanCalls().last() == QStringList { "-Rs", "--noconfirm", "--", "vlc" });
+}
+
+TEST_CASE("PackageManager refreshes the keyring and asks for the keyring setup", "[integration][package_manager]")
+{
+    HelperFixture f;
+    PackageManager& manager = PackageManager::instance();
+    manager.setAurBackend(nullptr);
+
+    {
+        ManagerEvents events;
+        manager.refreshKeyring();
+        REQUIRE(events.waitDone());
+        REQUIRE(events.started == QStringList { "Updating the signing keys and the system..." });
+        REQUIRE(events.completed.first().first);
+    }
+    REQUIRE(
+        f.pacmanCalls()
+        == QList<QStringList> { { "-Sy", "--needed", "--noconfirm", "archlinux-keyring" }, { "-Su", "--noconfirm" } });
+
+    // Nobody offers the setup yet: the caller is told so.
+    REQUIRE_FALSE(manager.requestKeyringSetup());
+    int requests = 0;
+    QObject context;
+    QObject::connect(&manager, &PackageManager::keyringSetupRequested, &context, [&requests]() { ++requests; });
+    REQUIRE(manager.requestKeyringSetup());
+    REQUIRE(requests == 1);
+}
+
+TEST_CASE("PackageManager reports pacman's progress bars as progress, not as output", "[integration][package_manager]")
+{
+    HelperFixture f;
+    PackageManager& manager = PackageManager::instance();
+    manager.setAurBackend(nullptr);
+    writeFile(f.path("progress"),
+              "resolving dependencies...\n"
+              "Total Installed Size:  1.00 MiB\n"
+              ":: Processing package changes...\n"
+              "(1/2) installing vim       [###---]  50%\r"
+              "(1/2) installing vim       [######] 100%\r\n"
+              "(2/2) installing vim-runtime [######] 100%\n");
+
+    ManagerEvents events;
+    manager.installPackage("vim", "extra");
+    REQUIRE(events.waitDone());
+    REQUIRE(events.completed.first().first);
+
+    // pacman ran on a terminal, in the locale the parser reads.
+    REQUIRE(readFile(f.path("terminal")) == "terminal LC_ALL=C.UTF-8\n");
+    // One log line per bar, as pacman prints to a pipe.
+    REQUIRE(events.output.contains("(1/2) installing vim\n(2/2) installing vim-runtime\nfake pacman: line 1\n"));
+    REQUIRE_FALSE(events.output.contains("%"));
+
+    REQUIRE_FALSE(events.progress.isEmpty());
+    int last = -1;
+    for (const OperationProgress& report : events.progress)
+    {
+        REQUIRE(report.percent >= last);
+        last = report.percent;
+    }
+    const OperationProgress& final = events.progress.last();
+    REQUIRE(final.phase == OperationProgress::Phase::Installing);
+    REQUIRE(final.item == "vim-runtime");
+    REQUIRE(final.current == 2);
+    REQUIRE(final.total == 2);
+    REQUIRE(final.percent > 50);
+    REQUIRE(final.percent < 100);
 }
 
 TEST_CASE("PackageManager reports refusals as operationError", "[integration][package_manager]")
@@ -1419,7 +1853,7 @@ TEST_CASE("AurPipelineBackend builds AUR packages and installs them through the 
 
         const QList<QStringList> calls = f.pacmanCalls();
         REQUIRE(calls.size() == 3);
-        REQUIRE(calls[0] == QStringList { "-S", "--noconfirm", "--asdeps", "--", "vim" });
+        REQUIRE(calls[0] == QStringList { "-S", "--noconfirm", "--needed", "--asdeps", "--", "vim" });
         REQUIRE(calls[1].mid(0, 4) == QStringList { "-U", "--noconfirm", "--asdeps", "--" });
         REQUIRE(calls[1].size() == 5);
         REQUIRE(calls[2].mid(0, 3) == QStringList { "-U", "--noconfirm", "--" });

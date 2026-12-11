@@ -6,6 +6,7 @@
 #include <QCheckBox>
 #include <QGroupBox>
 #include <QLabel>
+#include <QList>
 #include <QPushButton>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -15,7 +16,14 @@
 /**
  * @brief Widget for application and repository settings.
  * 
- * Repository changes, the Chaotic-AUR keyring packages and the stale-lock
+ * The optional repositories are multilib, ALG's own [alg-repo] and
+ * [alg-settings] (the live ISO ships only core and extra, so installed
+ * systems get them only from here) and chaotic-aur. Enabling chaotic-aur
+ * (checkbox or setup button) makes explorer-helper follow Chaotic-AUR's own
+ * setup: receive and locally sign its key, install chaotic-keyring and
+ * chaotic-mirrorlist from Chaotic-AUR, then enable the section.
+ *
+ * Repository changes, removing the Chaotic-AUR packages and the stale-lock
  * removal go through explorer-helper (its own HelperClient), asynchronously;
  * the system upgrade goes through PackageManager. pacman.conf is only read
  * here, to show the current state.
@@ -44,8 +52,23 @@ private:
     void createRepositorySettings();
     void createChaoticAurSettings();
     void createMaintenanceSettings();
-    bool isMultilibEnabledInPacmanConf() const;
-    bool isChaoticAurEnabledInPacmanConf() const;
+    // An optional repository shown as a checkbox. `enabled` is its state in
+    // pacman.conf when last read; the checkbox holds what the user wants.
+    struct RepositoryOption
+    {
+        QString name;
+        QString label;  // user-facing, for the confirmation
+        QCheckBox* checkbox = nullptr;
+        bool enabled = false;
+    };
+    QCheckBox* addRepositoryOption(QVBoxLayout* layout,
+                                   const QString& name,
+                                   const QString& label,
+                                   const QString& text,
+                                   const QString& toolTip);
+    [[nodiscard]] const RepositoryOption* repositoryOption(const QString& name) const;
+    [[nodiscard]] bool hasRepositoryChanges() const;
+    [[nodiscard]] static bool isRepositoryEnabledInPacmanConf(const QString& name);
     void applySettings();
     void startSystemUpgrade();
     void offerSystemUpgrade();
@@ -78,7 +101,11 @@ private:
     QCheckBox* m_coreRepoCheckbox = nullptr;
     QCheckBox* m_extraRepoCheckbox = nullptr;
     QCheckBox* m_multilibRepoCheckbox = nullptr;
+    QCheckBox* m_algRepoCheckbox = nullptr;
+    QCheckBox* m_algSettingsCheckbox = nullptr;
     QCheckBox* m_chaoticAurCheckbox = nullptr;
+    // In display and apply order.
+    QList<RepositoryOption> m_repositoryOptions;
 
     // Chaotic-AUR setup (Qt parent-child managed)
     QGroupBox* m_chaoticAurGroup = nullptr;
@@ -96,10 +123,6 @@ private:
 
     // Status (Qt parent-child managed)
     QLabel* m_statusLabel = nullptr;
-
-    // Track original state
-    bool m_originalMultilibState = false;
-    bool m_originalChaoticAurState = false;
 
     // True while a pacman -Syu started from this page is running.
     bool m_systemUpgradeRunning = false;

@@ -64,6 +64,10 @@ public:
     {
         return start(QStringLiteral("install%1 %2").arg(asDeps ? " --asdeps" : "", names.join(' ')), names);
     }
+    RequestId upgradeAndInstallDeps(const QStringList& names) override
+    {
+        return start(QStringLiteral("upgradeAndInstallDeps %1").arg(names.join(' ')), names);
+    }
     RequestId installBuilt(const QList<QDBusUnixFileDescriptor>& files, bool asDeps) override
     {
         QStringList fileNames;
@@ -120,6 +124,10 @@ private:
                                const QString id = QStringLiteral("op%1").arg(request);
                                emit operationStarted(request, id);
                                emit operationOutput(id, QStringLiteral("fake pacman output"));
+                               OperationProgress progress;
+                               progress.phase = OperationProgress::Phase::Installing;
+                               progress.percent = 50;
+                               emit operationProgress(id, progress);
                                if (held)
                                {
                                    m_held = id;
@@ -176,6 +184,11 @@ struct Fixture
         };
         services.findAurUpdates = [this](const AurPipelineServices::UpdatesDone& done)
         { QTimer::singleShot(0, &context, [this, done]() { done(updates, QString()); }); };
+        services.findPendingUpdates = [this](const AurPipelineServices::PendingUpdatesDone& done)
+        {
+            ++pendingScans;
+            QTimer::singleShot(0, &context, [this, done]() { done(pending); });
+        };
         services.buildJobConfig.gitProgram = path("git");
         services.buildJobConfig.makepkgProgram = path("makepkg");
         services.buildJobConfig.cacheRoot = path("cache");
@@ -184,6 +197,10 @@ struct Fixture
 
         backend = std::make_unique<AurPipelineBackend>(helper, services);
         QObject::connect(backend.get(), &AurBackend::output, &context, [this](const QString& t) { output += t; });
+        QObject::connect(backend.get(),
+                         &AurBackend::progress,
+                         &context,
+                         [this](const QString& text, int percent) { progress.append({ text, percent }); });
         QObject::connect(backend.get(),
                          &AurBackend::finished,
                          &context,
@@ -206,6 +223,14 @@ struct Fixture
                          });
         QObject::connect(
             backend.get(), &AurPipelineBackend::reviewWithdrawn, &context, [this](quint64 id) { withdrawn << id; });
+        QObject::connect(backend.get(),
+                         &AurPipelineBackend::upgradeConfirmationRequested,
+                         &context,
+                         [this](const AurUpgradeConfirmation& confirmation) { confirmations << confirmation; });
+        QObject::connect(backend.get(),
+                         &AurPipelineBackend::upgradeConfirmationWithdrawn,
+                         &context,
+                         [this](quint64 id) { confirmationsWithdrawn << id; });
     }
 
     void write(const QString& name, const QByteArray& data, bool executable = false) const
@@ -270,6 +295,11 @@ struct Fixture
         TestApp::waitFor([this, count] { return reviews.size() >= count || done; });
         return reviews.size() >= count;
     }
+    bool waitConfirmation()
+    {
+        TestApp::waitFor([this] { return !confirmations.isEmpty() || !reviews.isEmpty() || done; });
+        return !confirmations.isEmpty();
+    }
     bool waitDone()
     {
         return TestApp::waitFor([this] { return done; });
@@ -287,10 +317,17 @@ struct Fixture
     QList<QStringList> lookups;
     int refreshes = 0;
 
+    // What findPendingUpdates answers, and how often it was asked.
+    QVector<UpdateInfo> pending;
+    int pendingScans = 0;
+    QList<AurUpgradeConfirmation> confirmations;
+    QList<quint64> confirmationsWithdrawn;
+
     bool autoAccept = false;
     QList<AurReview> reviews;
     QList<quint64> withdrawn;
     QString output;
+    QList<std::pair<QString, int>> progress;
     bool done = false;
     bool success = false;
     QString result;
@@ -417,6 +454,46 @@ TEST_CASE("AurPipelineBackend installs repo dependencies, then AUR ones in order
                            "installBuilt app-1.0-1-x86_64.pkg.tar.zst" });
     CHECK(f.builds() == QStringList { "build libfoo", "build app" });
     CHECK(f.refreshes == 3);  // after each helper step
+}
+
+TEST_CASE("AurPipelineBackend reports weighted progress with steps and helper percentages", "[aur_pipeline]")
+{
+    Fixture f;
+    f.autoAccept = true;
+    f.sync = { { "vim", "vim" } };
+    f.addAur("libfoo", { "libfoo" }, { "glibc" });
+    f.addAur("app", { "app" }, { "libfoo", "vim" });
+
+    f.backend->install("app");
+    REQUIRE(f.waitDone());
+    INFO(f.result.toStdString());
+    REQUIRE(f.success);
+
+    const auto has = [&f](const QString& text, int percent)
+    { return f.progress.contains(std::pair<QString, int> { text, percent }); };
+    CHECK(has("Resolving the dependencies of app", -1));
+    CHECK(has("Fetching app from the AUR", -1));
+    // Plan: resolve 1, repository dependencies 2, (6 + 1) per base: 17.
+    CHECK(has("Installing dependencies from the repositories", 100 * 1 / 17));
+    CHECK(has("Installing dependencies from the repositories: Installing", 100 * 2 / 17));
+    // makepkg's stages, without a percentage.
+    CHECK(has("Building libfoo (step 1 of 2)", -1));
+    CHECK(has("Building libfoo (step 1 of 2): Making package: libfoo 1.0-1", -1));
+    CHECK(has("Installing libfoo (step 1 of 2): Installing", int(100 * 9.5 / 17)));
+    CHECK(has("Building app (step 2 of 2): Making package: app 1.0-1", -1));
+    CHECK(f.progress.last() == std::pair<QString, int> { "Installing app (step 2 of 2): Installing", 97 });
+
+    // Determinate values never go back.
+    int highest = -1;
+    for (const auto& [text, percent] : std::as_const(f.progress))
+    {
+        INFO(text.toStdString());
+        if (percent >= 0)
+        {
+            CHECK(percent >= highest);
+            highest = percent;
+        }
+    }
 }
 
 TEST_CASE("AurPipelineBackend installs only the wanted split packages", "[aur_pipeline]")
@@ -625,4 +702,116 @@ TEST_CASE("AurPipelineBackend upgrades the repositories, then AUR packages", "[a
         CHECK(f.helper->calls == QStringList { "upgrade" });
         CHECK(f.reviews.isEmpty());
     }
+}
+
+TEST_CASE("AurPipelineBackend asks before installing repo dependencies while updates are pending", "[aur_pipeline]")
+{
+    Fixture f;
+    f.sync = { { "vim", "vim" }, { "cmake", "cmake" } };
+    f.addAur("app", { "app" }, { "vim" }, { "cmake" });
+    f.pending = { UpdateInfo("glibc", "2.40-1", "2.41-1", "core", 4096), UpdateInfo("yay-bin", "1", "2", "AUR", 1) };
+
+    f.backend->install("app");
+    REQUIRE(f.waitConfirmation());
+    // Asked once the plan is known, before any review, build or install.
+    const AurUpgradeConfirmation confirmation = f.confirmations.first();
+    CHECK(confirmation.targets == QStringList { "app" });
+    CHECK(confirmation.repoPackages == QStringList { "vim", "cmake" });
+    CHECK(confirmation.plan == PartialUpgrade::RepoInstallPlan { true, { "glibc" }, 4096 });
+    CHECK(f.backend->state() == AurPipelineBackend::State::ConfirmingUpgrade);
+    CHECK(f.reviews.isEmpty());
+    CHECK(f.helper->calls.isEmpty());
+    CHECK(f.pendingScans == 1);
+
+    SECTION("Update and Install: one system upgrade with the dependencies, then the build")
+    {
+        f.backend->acceptUpgrade(confirmation.id + 1);  // stale id: ignored
+        REQUIRE(f.backend->state() == AurPipelineBackend::State::ConfirmingUpgrade);
+        f.autoAccept = true;
+        f.backend->acceptUpgrade(confirmation.id);
+        REQUIRE(f.waitDone());
+        INFO(f.result.toStdString());
+        REQUIRE(f.success);
+        CHECK(f.reviews.first().planSummary.contains("The system is updated first"));
+        CHECK(f.helper->calls
+              == QStringList { "upgradeAndInstallDeps vim cmake", "installBuilt app-1.0-1-x86_64.pkg.tar.zst" });
+        CHECK(f.builds() == QStringList { "build app" });
+        CHECK(f.output.contains("pacman -Syu"));
+    }
+    SECTION("Cancel: nothing is reviewed, built or installed")
+    {
+        f.backend->rejectUpgrade(confirmation.id);
+        REQUIRE(f.done);
+        REQUIRE_FALSE(f.success);
+        CHECK(f.result.contains("requires updating the system first"));
+        CHECK(f.result.contains("Nothing was built or installed"));
+        TestApp::waitFor([] { return false; }, 100);
+        CHECK(f.reviews.isEmpty());
+        CHECK(f.helper->calls.isEmpty());
+        CHECK(f.builds().isEmpty());
+        CHECK(f.confirmationsWithdrawn.isEmpty());
+    }
+    SECTION("cancelling the operation withdraws the question")
+    {
+        f.backend->cancel();
+        REQUIRE(f.done);
+        CHECK(f.result.startsWith("Operation cancelled by user"));
+        CHECK(f.confirmationsWithdrawn == QList<quint64> { confirmation.id });
+        f.backend->acceptUpgrade(confirmation.id);  // too late: ignored
+        TestApp::waitFor([] { return false; }, 100);
+        CHECK(f.helper->calls.isEmpty());
+    }
+    REQUIRE_FALSE(f.backend->isRunning());
+}
+
+TEST_CASE("AurPipelineBackend installs repo dependencies with -S when nothing is pending", "[aur_pipeline]")
+{
+    Fixture f;
+    f.autoAccept = true;
+    f.sync = { { "vim", "vim" } };
+    f.addAur("foo", { "foo" }, { "vim" });
+    // Only AUR updates pending: the sync databases match the system.
+    f.pending = { UpdateInfo("yay-bin", "1", "2", "AUR") };
+
+    f.backend->install("foo");
+    REQUIRE(f.waitDone());
+    REQUIRE(f.success);
+    CHECK(f.confirmations.isEmpty());
+    CHECK(f.pendingScans == 1);
+    CHECK(f.helper->calls == QStringList { "install --asdeps vim", "installBuilt foo-1.0-1-x86_64.pkg.tar.zst" });
+}
+
+TEST_CASE("AurPipelineBackend does not ask when the plan needs nothing from the repositories", "[aur_pipeline]")
+{
+    Fixture f;
+    f.autoAccept = true;
+    f.addAur("foo", { "foo" }, { "glibc" });
+    f.pending = { UpdateInfo("glibc", "2.40-1", "2.41-1", "core") };
+
+    f.backend->install("foo");
+    REQUIRE(f.waitDone());
+    REQUIRE(f.success);
+    CHECK(f.confirmations.isEmpty());
+    CHECK(f.pendingScans == 0);
+    CHECK(f.helper->calls == QStringList { "installBuilt foo-1.0-1-x86_64.pkg.tar.zst" });
+}
+
+TEST_CASE("AurPipelineBackend: Update All does not ask again after its pacman -Syu", "[aur_pipeline]")
+{
+    Fixture f;
+    f.autoAccept = true;
+    f.sync = { { "vim", "vim" } };
+    f.addAur("foo", { "foo" }, { "vim" });
+    f.updates = { "foo" };
+    // Still listed after the -Syu, e.g. an IgnorePkg package.
+    f.pending = { UpdateInfo("glibc", "2.40-1", "2.41-1", "core") };
+
+    f.backend->upgradeAll();
+    REQUIRE(f.waitDone());
+    INFO(f.result.toStdString());
+    REQUIRE(f.success);
+    CHECK(f.confirmations.isEmpty());
+    CHECK(f.pendingScans == 0);
+    CHECK(f.helper->calls
+          == QStringList { "upgrade", "install --asdeps vim", "installBuilt foo-1.0-1-x86_64.pkg.tar.zst" });
 }

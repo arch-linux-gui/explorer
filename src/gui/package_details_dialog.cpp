@@ -2,11 +2,13 @@
 #include "../core/alpm_wrapper.h"
 #include "../core/package_manager.h"
 #include "../core/partial_upgrade.h"
-#include "../core/progress_parser.h"
 #include "../core/safe_link.h"
 #include "../utils/logging.h"
+#include "action_gate.h"
+#include "failure_explanation.h"
 #include "partial_upgrade_prompt.h"
 #include "plain_text_log.h"
+#include "progress_view.h"
 #include "transaction_preview_dialog.h"
 #include <QCoreApplication>
 #include <QDesktopServices>
@@ -49,7 +51,7 @@ PackageDetailsDialog::PackageDetailsDialog(const PackageInfo& info, QWidget* par
     , m_progressBar(new QProgressBar(this))
     , m_progressLabel(new QLabel(this))
     , m_progressWidget(new QWidget(this))
-    , m_logViewer(new QTextEdit(this))
+    , m_logViewer(new OperationLogView(this))
     , m_toggleLogButton(new QPushButton("Show Logs", this))
     , m_logWidget(new QWidget(this))
     , m_updatesWatcher(new QFutureWatcher<QVector<UpdateInfo>>(this))
@@ -66,6 +68,12 @@ PackageDetailsDialog::PackageDetailsDialog(const PackageInfo& info, QWidget* par
             &PackageDetailsDialog::onOperationStarted);
     connect(
         &PackageManager::instance(), &PackageManager::operationOutput, this, &PackageDetailsDialog::onOperationOutput);
+    connect(&PackageManager::instance(),
+            &PackageManager::operationProgress,
+            this,
+            &PackageDetailsDialog::onOperationProgress);
+    connect(
+        &PackageManager::instance(), &PackageManager::operationStatus, this, &PackageDetailsDialog::onOperationStatus);
     connect(&PackageManager::instance(),
             &PackageManager::operationCompleted,
             this,
@@ -359,12 +367,14 @@ void PackageDetailsDialog::setupUi()
     m_installButton->setMinimumHeight(35);
     m_installButton->setProperty("class", "primary-btn");
     connect(m_installButton, &QPushButton::clicked, this, &PackageDetailsDialog::onInstall);
+    ActionGate::instance().guard(m_installButton, SystemChecks::Operation::Install);
     buttonLayout->addWidget(m_installButton);
 
     m_uninstallButton->setMinimumWidth(100);
     m_uninstallButton->setMinimumHeight(35);
     m_uninstallButton->setProperty("class", "danger-btn");
     connect(m_uninstallButton, &QPushButton::clicked, this, &PackageDetailsDialog::onUninstall);
+    ActionGate::instance().guard(m_uninstallButton, SystemChecks::Operation::Remove);
     buttonLayout->addWidget(m_uninstallButton);
 
     m_launchButton->setMinimumWidth(100);
@@ -414,6 +424,9 @@ void PackageDetailsDialog::setupUi()
     connect(m_toggleLogButton, &QPushButton::clicked, this, &PackageDetailsDialog::toggleLogViewer);
     progressLayout->addWidget(m_toggleLogButton, 0, Qt::AlignCenter);
 
+    m_failureExplanation = new FailureExplanation(this);
+    dialogLayout->addWidget(m_failureExplanation, 0);
+
     m_progressWidget->hide();
     dialogLayout->addWidget(m_progressWidget, 0);
 
@@ -422,9 +435,7 @@ void PackageDetailsDialog::setupUi()
     logLayout->setContentsMargins(20, 0, 20, 20);
     logLayout->setSpacing(8);
 
-    m_logViewer->setReadOnly(true);
-    m_logViewer->setMaximumHeight(200);
-    m_logViewer->setObjectName("log-viewer");
+    m_logViewer->setMaximumLogHeight(200);
     logLayout->addWidget(m_logViewer);
 
     m_logWidget->hide();
@@ -496,30 +507,28 @@ void PackageDetailsDialog::onPendingUpdatesChecked()
         return;
     }
 
-    const QStringList pending
-        = PartialUpgrade::otherPendingRepoUpdates(m_info.name, m_info.repository, m_updatesWatcher->result());
-    if (pending.isEmpty())
+    // Nothing pending: pacman -S --needed against the current databases,
+    // after the transaction preview. Pending updates: installing from the
+    // newer sync databases alone would be a partial upgrade, so the only
+    // way offered is pacman -Syu --needed -- name, one transaction.
+    const auto plan = PartialUpgrade::planRepoInstall(m_info.name, m_info.repository, m_updatesWatcher->result());
+    if (!plan.upgradeFirst)
     {
         previewInstall();
         return;
     }
-
-    switch (askAboutPartialUpgrade(this, m_info.name, pending, tr("Install Anyway")))
+    if (!askToUpdateBeforeInstall(this, m_info.name, plan))
     {
-    case PartialUpgradeChoice::UpgradeSystemFirst:
-        spdlog::info("{}", QString("Upgrading the system before installing %1").arg(m_info.name).toStdString());
-        m_closeButton->setEnabled(false);
-        m_installAfterUpgrade = true;
-        PackageManager::instance().updateAllPackages(PackageManager::UpgradeScope::RepositoriesOnly);
-        break;
-    case PartialUpgradeChoice::Continue:
-        spdlog::warn("{}", QString("Installing %1 despite pending updates").arg(m_info.name).toStdString());
-        previewInstall();
-        break;
-    case PartialUpgradeChoice::Cancel:
         updateButtonStates();
-        break;
+        return;
     }
+    spdlog::info("{}",
+                 QString("Updating the system (%1 pending) and installing %2")
+                     .arg(plan.pendingUpdates.size())
+                     .arg(m_info.name)
+                     .toStdString());
+    m_closeButton->setEnabled(false);
+    PackageManager::instance().upgradeAndInstall(m_info.name);
 }
 
 void PackageDetailsDialog::previewInstall()
@@ -533,7 +542,6 @@ void PackageDetailsDialog::previewInstall()
             [this]()
             {
                 updateButtonStates();
-                // Disabled while "Upgrade System First" ran.
                 m_closeButton->setEnabled(true);
             });
     preview->open();
@@ -629,16 +637,13 @@ bool PackageDetailsDialog::confirmForceRemove()
 
 void PackageDetailsDialog::showProgress(const QString& message)
 {
-    m_progressLabel->setText(message);
-    m_progressBar->setRange(0, 100);
-    m_progressBar->setValue(0);
+    // Indeterminate until the helper reports how far the operation is.
+    m_progress.start(message);
+    showProgressState(m_progressLabel, m_progressBar, m_progress.state());
     m_progressWidget->show();
     m_progressBar->show();
     m_progressLabel->show();
     m_logViewer->clear();
-    m_currentOperation = message;
-    m_totalPackages = 0;
-    m_currentPackage = 0;
 }
 
 void PackageDetailsDialog::hideProgress()
@@ -666,34 +671,9 @@ void PackageDetailsDialog::toggleLogViewer()
     }
 }
 
-void PackageDetailsDialog::parseProgressOutput(const QString& output)
-{
-    // Parsing itself lives in core/progress_parser.{h,cpp} (pure logic, unit
-    // tested there); this just applies the result to the dialog's widgets.
-    const ProgressParseResult result = parseOperationProgress(output);
-
-    if (result.statusText)
-    {
-        m_progressLabel->setText(*result.statusText);
-    }
-
-    if (result.currentPackage)
-    {
-        m_currentPackage = *result.currentPackage;
-    }
-    if (result.totalPackages)
-    {
-        m_totalPackages = *result.totalPackages;
-    }
-
-    if (result.progressPercent)
-    {
-        m_progressBar->setValue(*result.progressPercent);
-    }
-}
-
 void PackageDetailsDialog::onOperationStarted(const QString& message)
 {
+    m_failureExplanation->reset();
     showProgress(message);
     m_cancelAurButton->setEnabled(true);
     m_cancelAurButton->setVisible(PackageManager::instance().isAurOperationRunning());
@@ -705,18 +685,32 @@ void PackageDetailsDialog::onOperationOutput(const QString& output)
     {
         return;
     }
+    m_failureExplanation->addOutput(output);
 
     // Add to log viewer
     appendPlainText(m_logViewer, output.trimmed());
 
-    // Auto-scroll to bottom
-    QTextCursor cursor = m_logViewer->textCursor();
-    cursor.movePosition(QTextCursor::End);
-    m_logViewer->setTextCursor(cursor);
+    // AUR pipeline stages become the status text.
+    if (m_progress.onOutput(output))
+    {
+        showProgressState(m_progressLabel, m_progressBar, m_progress.state());
+    }
+}
 
-    // Parse output for progress information. The widgets repaint on their own
-    // when control returns to the event loop.
-    parseProgressOutput(output);
+void PackageDetailsDialog::onOperationProgress(const OperationProgress& progress)
+{
+    if (m_progress.onProgress(progress))
+    {
+        showProgressState(m_progressLabel, m_progressBar, m_progress.state());
+    }
+}
+
+void PackageDetailsDialog::onOperationStatus(const QString& text, int percent)
+{
+    if (m_progress.onStatus(text, percent))
+    {
+        showProgressState(m_progressLabel, m_progressBar, m_progress.state());
+    }
 }
 
 void PackageDetailsDialog::onOperationCompleted(bool success, const QString& message)
@@ -732,25 +726,21 @@ void PackageDetailsDialog::onOperationCompleted(bool success, const QString& mes
     hideProgress();
     m_cancelAurButton->hide();
 
-    if (m_installAfterUpgrade)
-    {
-        m_installAfterUpgrade = false;
-        if (success)
-        {
-            // Started from the event loop rather than from inside the
-            // finished() signal of the process that just ended.
-            spdlog::info("{}", QString("System upgraded; installing %1").arg(m_info.name).toStdString());
-            QMetaObject::invokeMethod(this, &PackageDetailsDialog::previewInstall, Qt::QueuedConnection);
-            return;
-        }
-    }
-
     // Re-enable close button
     m_closeButton->setEnabled(true);
 
     if (success)
     {
         QMessageBox::information(this, "Success", message);
+    }
+    else if (m_failureExplanation->showFailure(message))
+    {
+        // The explanation replaces the message box; the log keeps the details.
+        appendPlainText(m_logViewer, message);
+        if (!m_logVisible)
+        {
+            toggleLogViewer();
+        }
     }
     else
     {
@@ -760,8 +750,6 @@ void PackageDetailsDialog::onOperationCompleted(bool success, const QString& mes
 
 void PackageDetailsDialog::onOperationError(const QString& error)
 {
-    m_installAfterUpgrade = false;
-
     // Refresh ALPM state (best-effort)
     AlpmWrapper::instance().release();
     AlpmWrapper::instance().initialize();

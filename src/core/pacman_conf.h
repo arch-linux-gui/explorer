@@ -11,8 +11,12 @@
 namespace PacmanConf
 {
 
-bool isMultilibEnabled(const QString& contents);
-bool isChaoticAurEnabled(const QString& contents);
+// True if an active [repository] header is followed, before the next header,
+// by an active Include or Server line (what pacman needs to use it).
+[[nodiscard]] bool isRepositoryEnabled(const QString& contents, const QString& repository);
+
+[[nodiscard]] bool isMultilibEnabled(const QString& contents);
+[[nodiscard]] bool isChaoticAurEnabled(const QString& contents);
 
 }  // namespace PacmanConf
 

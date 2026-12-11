@@ -10,6 +10,8 @@ add_library(core STATIC
     aur_pipeline_backend.h
     aur_dependency_plan.cpp
     aur_dependency_plan.h
+    aur_progress.cpp
+    aur_progress.h
     aur_build_job.cpp
     aur_build_job.h
     alpm_wrapper.cpp
@@ -29,6 +31,12 @@ add_library(core STATIC
     aur_rpc.h
     operation_outcome.cpp
     operation_outcome.h
+    operation_failure.cpp
+    operation_failure.h
+    operation_log.cpp
+    operation_log.h
+    operation_progress.cpp
+    operation_progress.h
     output_tail.cpp
     output_tail.h
     package_commands.cpp
@@ -41,14 +49,20 @@ add_library(core STATIC
     pacman_conf_edit.h
     partial_upgrade.cpp
     partial_upgrade.h
-    progress_parser.cpp
-    progress_parser.h
+    proc_scan.cpp
+    proc_scan.h
+    progress_tracker.cpp
+    progress_tracker.h
     result_view.cpp
     result_view.h
     safe_link.cpp
     safe_link.h
     srcinfo.cpp
     srcinfo.h
+    system_checks.cpp
+    system_checks.h
+    systemd_unit.cpp
+    systemd_unit.h
     transaction_preview.cpp
     transaction_preview.h
 )

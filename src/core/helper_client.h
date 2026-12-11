@@ -1,6 +1,8 @@
 #ifndef HELPER_CLIENT_H
 #define HELPER_CLIENT_H
 
+#include "operation_progress.h"
+
 #include <QDBusConnection>
 #include <QDBusUnixFileDescriptor>
 #include <QList>
@@ -17,11 +19,12 @@ class QDBusPendingCallWatcher;
  *
  * Every call is asynchronous and returns a request id at once. A call that
  * starts an operation reports operationStarted(request, operationId), then
- * operationOutput() lines and exactly one operationFinished() for that
- * operation. A call the helper refuses (not authorized, busy, invalid
- * argument, helper not installed, ...) reports requestFailed() with a
- * user-facing message instead. Only signals for operations started by this
- * object are emitted: several HelperClients may share one bus connection.
+ * operationOutput() lines, operationProgress() reports (from a 0.5 or later
+ * helper) and exactly one operationFinished() for that operation. A call
+ * the helper refuses (not authorized, busy, invalid argument, helper not
+ * installed, ...) reports requestFailed() with a user-facing message
+ * instead. Only signals for operations started by this object are
+ * emitted: several HelperClients may share one bus connection.
  *
  * Talks to the system bus, or to the session bus when the environment
  * variable EXPLORER_HELPER_BUS is "session" (for tests and development
@@ -56,16 +59,27 @@ public:
     explicit HelperClient(const QDBusConnection& connection, QObject* parent = nullptr);
     ~HelperClient() override = default;
 
-    // pacman -S [--asdeps] -- names
+    // pacman -S --needed [--asdeps] -- names
     RequestId install(const QStringList& names, bool asDeps = false);
     // pacman -Rs -- names, or -Rdd when force is set.
     RequestId remove(const QStringList& names, bool force = false);
     // pacman -Syu
     RequestId upgrade();
+    // pacman -Sy --needed archlinux-keyring, then pacman -Su if that
+    // succeeded: one operation, the fix for an outdated keyring.
+    RequestId refreshKeyring();
+    // pacman -Syu --needed -- names, one transaction (helper 0.5 or later).
+    RequestId upgradeAndInstall(const QStringList& names);
+    // pacman -Syu --needed -- names, then pacman -D --asdeps -- names: one
+    // operation (helper 0.5 or later), for dependencies while updates are
+    // pending.
+    RequestId upgradeAndInstallDeps(const QStringList& names);
     // pacman -U of packages built by the user, passed as open files.
     RequestId installBuilt(const QList<QDBusUnixFileDescriptor>& packageFiles, bool asDeps = false);
-    // "multilib" or "chaotic-aur". Does not sync the databases: run
-    // upgrade() afterwards to fetch the new repository's package list.
+    // "multilib", "chaotic-aur", "alg-repo" or "alg-settings". Enabling
+    // "chaotic-aur" also sets up its signing key, keyring and mirrorlist (on
+    // every call). Does not sync the databases: run upgrade() afterwards to
+    // fetch the new repository's package list.
     RequestId setRepositoryEnabled(const QString& repository, bool enabled);
     // Asks the helper to interrupt one of our operations. On success
     // cancelAccepted(); the operation still ends with operationFinished().
@@ -73,6 +87,10 @@ public:
     // Removes pacman's db.lck if no pacman process is running; reports
     // staleLockChecked(request, removed).
     RequestId removeStaleLock();
+    // pacman-key --init and --populate, for a missing pacman keyring. An
+    // operation like install(); refused (requestFailed) while
+    // pacman-init.service is still running or pacman's database is locked.
+    RequestId initializeKeyring();
 
     // True while an operation started by this object has not finished.
     [[nodiscard]] bool hasActiveOperation() const { return !m_activeOperations.isEmpty(); }
@@ -90,6 +108,7 @@ public:
 signals:
     void operationStarted(HelperClient::RequestId request, const QString& operationId);
     void operationOutput(const QString& operationId, const QString& line);
+    void operationProgress(const QString& operationId, const OperationProgress& progress);
     void operationFinished(const QString& operationId, bool success, const QString& message);
     void requestFailed(HelperClient::RequestId request, HelperClient::RequestError error, const QString& message);
     void cancelAccepted(HelperClient::RequestId request);
@@ -98,6 +117,12 @@ signals:
 private slots:
     // Slots for QDBusConnection::connect, which takes SLOT() strings only.
     void onOperationOutputSignal(const QString& operationId, const QString& line);
+    void onOperationProgressSignal(const QString& operationId,
+                                   const QString& phase,
+                                   int percent,
+                                   int current,
+                                   int total,
+                                   const QString& item);
     void onOperationFinishedSignal(const QString& operationId, bool success, const QString& message);
     void onServiceUnregistered();
 

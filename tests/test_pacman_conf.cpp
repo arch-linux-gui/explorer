@@ -89,3 +89,34 @@ Architecture = auto
 
     REQUIRE_FALSE(PacmanConf::isChaoticAurEnabled(contents));
 }
+
+TEST_CASE("PacmanConf::isRepositoryEnabled scans only the named section", "[pacman_conf]")
+{
+    const QString contents = R"(
+[alg-repo]
+SigLevel = Optional TrustedOnly
+# Server = https://example.org
+#[alg-settings]
+Server = https://arch-linux-gui.github.io/$repo/$arch
+
+[alg-settings-extra]
+Server = https://example.org
+
+#[alg-settings]
+#Server = https://arch-linux-gui.github.io/$repo/$arch
+)";
+
+    // A commented header does not end the active section above it.
+    REQUIRE(PacmanConf::isRepositoryEnabled(contents, "alg-repo"));
+    REQUIRE_FALSE(PacmanConf::isRepositoryEnabled(contents, "alg-settings"));
+    REQUIRE(PacmanConf::isRepositoryEnabled(contents, "alg-settings-extra"));
+    REQUIRE_FALSE(PacmanConf::isRepositoryEnabled(contents, "alg"));
+}
+
+TEST_CASE("PacmanConf::isRepositoryEnabled finds a repeated section header", "[pacman_conf]")
+{
+    const QString contents = "[multilib]\nSigLevel = Never\n[core]\nInclude = x\n[multilib]\nInclude = y\n";
+
+    REQUIRE(PacmanConf::isRepositoryEnabled(contents, "multilib"));
+    REQUIRE(PacmanConf::isMultilibEnabled(contents));
+}

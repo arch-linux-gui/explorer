@@ -9,19 +9,24 @@ add_executable(explorer_tests
     test_aur_client.cpp
     test_aur_dependency_plan.cpp
     test_aur_pipeline_backend.cpp
+    test_aur_progress.cpp
     test_aur_helper.cpp
     test_aur_rpc.cpp
     test_helper_client.cpp
+    test_operation_log.cpp
     test_operation_outcome.cpp
+    test_operation_progress.cpp
     test_output_tail.cpp
     test_package_commands.cpp
     test_pacman_conf.cpp
     test_pacman_conf_edit.cpp
     test_partial_upgrade.cpp
-    test_progress_parser.cpp
+    test_progress_tracker.cpp
     test_result_view.cpp
     test_safe_link.cpp
     test_srcinfo.cpp
+    test_system_checks.cpp
+    test_systemd_unit.cpp
     test_transaction_preview.cpp
 )
 
@@ -41,11 +46,21 @@ catch_discover_tests(explorer_tests)
 
 # explorer-helper's D-Bus-free logic (src/daemon/helper_core).
 add_executable(explorer_helper_tests
+    test_chaotic_aur.cpp
     test_helper_commands.cpp
     test_helper_config.cpp
+    test_keyring_setup.cpp
+    test_operation_failure.cpp
     test_output_buffer.cpp
+    test_pacman_output.cpp
     test_proc_scan.cpp
+    test_pseudo_terminal.cpp
     test_staging.cpp
+    test_stale_lock.cpp
+)
+
+target_compile_definitions(explorer_helper_tests PRIVATE
+    PACMAN_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/pacman"
 )
 
 target_link_libraries(explorer_helper_tests PRIVATE
@@ -98,3 +113,23 @@ if(DBUS_RUN_SESSION)
 else()
     message(STATUS "dbus-run-session not found: explorer-helper integration test disabled")
 endif()
+
+# The GUI's ActionGate, on Qt's offscreen platform.
+add_executable(explorer_gui_tests
+    test_action_gate.cpp
+)
+
+target_link_libraries(explorer_gui_tests PRIVATE
+    gui
+    Catch2::Catch2WithMain
+)
+
+target_compile_options(explorer_gui_tests PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+)
+
+catch_discover_tests(explorer_gui_tests
+    PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+)

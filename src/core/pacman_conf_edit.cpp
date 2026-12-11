@@ -43,6 +43,14 @@ QString uncommentDirective(const QString& line)
     return match.hasMatch() ? match.captured(1) : QString();
 }
 
+// The directive name of an active "Name = value" line, or a null string.
+QString activeDirective(const QString& line)
+{
+    static const QRegularExpression pattern(QStringLiteral("^\\s*([A-Za-z]+)\\s*="));
+    const QRegularExpressionMatch match = pattern.match(line);
+    return match.hasMatch() ? match.captured(1) : QString();
+}
+
 bool isBlankOrComment(const QString& line)
 {
     const QString trimmed = line.trimmed();
@@ -111,10 +119,33 @@ void enableSection(QStringList& lines, const Section& section, const QString& re
     }
 }
 
+// Inserts the lines of `body` whose directive the section does not set yet
+// right below its header.
+void addMissingDirectives(QStringList& lines, const Section& section, const QStringList& body)
+{
+    QStringList present;
+    for (qsizetype i = section.header + 1; i < section.end; ++i)
+    {
+        const QString directive = activeDirective(lines[i]);
+        if (!directive.isNull())
+        {
+            present << directive;
+        }
+    }
+    qsizetype at = section.header + 1;
+    for (const QString& line : body)
+    {
+        if (!present.contains(activeDirective(line)))
+        {
+            lines.insert(at++, line);
+        }
+    }
+}
+
 }  // namespace
 
 QString
-setRepositoryEnabled(const QString& contents, const QString& repository, bool enabled, const QString& defaultInclude)
+setRepositoryEnabled(const QString& contents, const QString& repository, bool enabled, const QStringList& defaultBody)
 {
     QStringList lines = contents.split('\n');
     const QList<Section> sections = findSections(lines, repository);
@@ -173,7 +204,7 @@ setRepositoryEnabled(const QString& contents, const QString& repository, bool en
         enableSection(lines, *target, repository);
         if (!hasActiveServer(lines, *target))
         {
-            lines.insert(target->header + 1, QStringLiteral("Include = %1").arg(defaultInclude));
+            addMissingDirectives(lines, *target, defaultBody);
         }
         return lines.join('\n');
     }
@@ -184,7 +215,11 @@ setRepositoryEnabled(const QString& contents, const QString& repository, bool en
     {
         result += '\n';
     }
-    result += QStringLiteral("\n[%1]\nInclude = %2\n").arg(repository, defaultInclude);
+    result += QStringLiteral("\n[%1]\n").arg(repository);
+    for (const QString& line : defaultBody)
+    {
+        result += line + '\n';
+    }
     return result;
 }
 

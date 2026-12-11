@@ -1,0 +1,5 @@
+[?25l:: Synchronizing package databases...
+ test
+[1F test.db failed to download[K[1Eerror: failed retrieving file 'test.db' from disk : Could not open file /tmp/rec/nonexistent/test.db
+error: failed to synchronize all databases (download library error)
+[?25h

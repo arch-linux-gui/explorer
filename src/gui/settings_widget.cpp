@@ -5,10 +5,13 @@
 #include "../core/package_manager.h"
 #include "../core/pacman_conf.h"
 #include "../utils/logging.h"
+#include "action_gate.h"
+#include "system_check_settings.h"
 #include <QFile>
 #include <QHBoxLayout>
 #include <QMessageBox>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #include <QStyle>
 #include <QTextStream>
 #include <QVBoxLayout>
@@ -19,18 +22,36 @@
 namespace
 {
 
-// pacman's lock file, from DBPath in /etc/pacman.conf (read unprivileged).
-QString pacmanLockPath()
+const QString pacmanConfPath = QStringLiteral("/etc/pacman.conf");
+const QString chaoticAur = QStringLiteral("chaotic-aur");
+
+// /etc/pacman.conf, read unprivileged; empty if it can't be read.
+QString readPacmanConf()
 {
-    QFile file(QStringLiteral("/etc/pacman.conf"));
-    const QString contents
-        = file.open(QIODevice::ReadOnly | QIODevice::Text) ? QString::fromUtf8(file.readAll()) : QString();
+    QFile file(pacmanConfPath);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+    {
+        spdlog::error("Failed to open /etc/pacman.conf for reading");
+        return { };
+    }
+    return QString::fromUtf8(file.readAll());
+}
+
+// DBPath from pacman.conf, with a trailing slash.
+QString pacmanDbPath(const QString& contents)
+{
     QString dbPath = parseAlpmConfig(contents).dbPath;
     if (!dbPath.endsWith(QLatin1Char('/')))
     {
         dbPath += QLatin1Char('/');
     }
-    return dbPath + QStringLiteral("db.lck");
+    return dbPath;
+}
+
+// pacman's lock file, from DBPath in /etc/pacman.conf (read unprivileged).
+QString pacmanLockPath()
+{
+    return pacmanDbPath(readPacmanConf()) + QStringLiteral("db.lck");
 }
 
 }  // namespace
@@ -95,6 +116,9 @@ void SettingsWidget::setupUi()
     createMaintenanceSettings();
     mainLayout->addWidget(m_maintenanceGroup);
 
+    // System checks (the strip above the tabs)
+    mainLayout->addWidget(new SystemCheckSettingsGroup(contentWidget));
+
     // Status label
     m_statusLabel = new QLabel(contentWidget);
     m_statusLabel->setAlignment(Qt::AlignCenter);
@@ -141,21 +165,42 @@ void SettingsWidget::createRepositorySettings()
     m_extraRepoCheckbox->setToolTip("Extra repository is required and cannot be disabled");
     repoLayout->addWidget(m_extraRepoCheckbox);
 
-    // Multilib repository (optional, can be enabled/disabled)
-    m_multilibRepoCheckbox = new QCheckBox("Multilib - 32-bit packages on x86_64", this);
-    m_multilibRepoCheckbox->setToolTip("Enable multilib repository for 32-bit applications on 64-bit systems.\n"
-                                       "This modifies /etc/pacman.conf and requires administrator privileges.");
-    connect(m_multilibRepoCheckbox, &QCheckBox::checkStateChanged, this, &SettingsWidget::onSettingsChanged);
-    repoLayout->addWidget(m_multilibRepoCheckbox);
+    // Optional repositories, in the order they are applied.
+    m_multilibRepoCheckbox
+        = addRepositoryOption(repoLayout,
+                              QStringLiteral("multilib"),
+                              tr("the multilib repository"),
+                              tr("Multilib - 32-bit packages on x86_64"),
+                              tr("Enable multilib repository for 32-bit applications on 64-bit systems.\n"
+                                 "This modifies /etc/pacman.conf and requires administrator privileges."));
 
-    // Chaotic-AUR repository (optional, can be enabled/disabled)
-    m_chaoticAurCheckbox = new QCheckBox("Chaotic-AUR - Pre-built AUR packages", this);
-    m_chaoticAurCheckbox->setToolTip("Enable chaotic-aur repository for pre-built AUR packages.\n"
-                                     "This modifies /etc/pacman.conf and requires administrator privileges.\n"
-                                     "chaotic-keyring and chaotic-mirrorlist are installed from the ALG repository "
-                                     "first, if needed.");
-    connect(m_chaoticAurCheckbox, &QCheckBox::checkStateChanged, this, &SettingsWidget::onSettingsChanged);
-    repoLayout->addWidget(m_chaoticAurCheckbox);
+    m_algRepoCheckbox = addRepositoryOption(
+        repoLayout,
+        QStringLiteral("alg-repo"),
+        tr("the ALG Repository [alg-repo]"),
+        tr("ALG Repository - Arka Linux GUI apps"),
+        tr("Enable [alg-repo], Arka Linux GUI's own repository: ALG apps such as archer (the welcome app), "
+           "explorer and the calamares installer, and their updates.\n"
+           "This modifies /etc/pacman.conf and requires administrator privileges."));
+
+    m_algSettingsCheckbox = addRepositoryOption(
+        repoLayout,
+        QStringLiteral("alg-settings"),
+        tr("the ALG Settings repository [alg-settings]"),
+        tr("ALG Settings - Desktop defaults"),
+        tr("Enable [alg-settings], ALG's repository of desktop defaults (the alg-plasma-settings, "
+           "alg-gnome-settings and alg-xfce-settings packages) and their updates.\n"
+           "This modifies /etc/pacman.conf and requires administrator privileges."));
+
+    m_chaoticAurCheckbox = addRepositoryOption(
+        repoLayout,
+        chaoticAur,
+        tr("the chaotic-aur repository"),
+        tr("Chaotic-AUR - Pre-built AUR packages"),
+        tr("Enable the chaotic-aur repository for pre-built AUR packages.\n"
+           "Enabling it first receives and locally signs Chaotic-AUR's signing key and installs chaotic-keyring "
+           "and chaotic-mirrorlist from Chaotic-AUR (an internet connection is needed).\n"
+           "This modifies /etc/pacman.conf and requires administrator privileges."));
 
     // Info label
     auto* infoLabel = new QLabel("Note: Changes to repositories require modifying system configuration files "
@@ -182,12 +227,14 @@ void SettingsWidget::createRepositorySettings()
 
 void SettingsWidget::createChaoticAurSettings()
 {
-    m_chaoticAurGroup = new QGroupBox("Chaotic-AUR Setup", this);
+    m_chaoticAurGroup = new QGroupBox(tr("Chaotic-AUR Setup"), this);
     auto* chaoticLayout = new QVBoxLayout(m_chaoticAurGroup);
 
     // Description
-    auto* descLabel = new QLabel("Chaotic-AUR provides pre-built AUR packages, making installation faster and easier.\n"
-                                 "Setup installs the keyring and mirrorlist packages and enables the repository.",
+    auto* descLabel = new QLabel(tr("Chaotic-AUR provides pre-built AUR packages, making installation faster and "
+                                    "easier.\nSetup follows Chaotic-AUR's own instructions: it receives and locally "
+                                    "signs the repository's signing key, installs its keyring and mirrorlist "
+                                    "packages and enables the repository."),
                                  this);
     descLabel->setWordWrap(true);
     descLabel->setProperty("class", "settings-description");
@@ -196,25 +243,29 @@ void SettingsWidget::createChaoticAurSettings()
     // Setup button section
     auto* setupLayout = new QHBoxLayout();
 
-    auto* setupLabel = new QLabel("Install Chaotic-AUR:", this);
+    auto* setupLabel = new QLabel(tr("Install Chaotic-AUR:"), this);
     setupLabel->setProperty("class", "settings-section-label");
     setupLayout->addWidget(setupLabel);
 
     setupLayout->addStretch();
 
-    m_setupChaoticButton = new QPushButton("Setup Chaotic-AUR", this);
+    m_setupChaoticButton = new QPushButton(tr("Setup Chaotic-AUR"), this);
     m_setupChaoticButton->setMinimumWidth(150);
-    m_setupChaoticButton->setToolTip("Install chaotic-keyring and chaotic-mirrorlist and enable the repository.\n"
-                                     "This will enable access to pre-built AUR packages.");
+    m_setupChaoticButton->setToolTip(tr("Set up Chaotic-AUR's signing key, install chaotic-keyring and "
+                                        "chaotic-mirrorlist and enable the repository.\n"
+                                        "Run it again to repair a setup whose key is missing, e.g. after a new "
+                                        "pacman keyring."));
     connect(m_setupChaoticButton, &QPushButton::clicked, this, &SettingsWidget::onSetupChaoticClicked);
+    ActionGate::instance().guard(m_setupChaoticButton, SystemChecks::Operation::Install);
     setupLayout->addWidget(m_setupChaoticButton);
 
     chaoticLayout->addLayout(setupLayout);
 
     // Setup info
     auto* setupInfoLabel
-        = new QLabel("This will install chaotic-keyring and chaotic-mirrorlist from the ALG repository and enable "
-                     "[chaotic-aur] in /etc/pacman.conf.",
+        = new QLabel(tr("This will receive and locally sign Chaotic-AUR's key (from keyserver.ubuntu.com), install "
+                        "chaotic-keyring and chaotic-mirrorlist from cdn-mirror.chaotic.cx and enable [chaotic-aur] "
+                        "in /etc/pacman.conf."),
                      this);
     setupInfoLabel->setWordWrap(true);
     setupInfoLabel->setProperty("class", "settings-help-text");
@@ -226,24 +277,25 @@ void SettingsWidget::createChaoticAurSettings()
     // Remove button section
     auto* removeLayout = new QHBoxLayout();
 
-    auto* removeLabel = new QLabel("Remove Chaotic-AUR:", this);
+    auto* removeLabel = new QLabel(tr("Remove Chaotic-AUR:"), this);
     removeLabel->setProperty("class", "settings-section-label");
     removeLayout->addWidget(removeLabel);
 
     removeLayout->addStretch();
 
-    m_removeChaoticButton = new QPushButton("Remove Chaotic-AUR", this);
+    m_removeChaoticButton = new QPushButton(tr("Remove Chaotic-AUR"), this);
     m_removeChaoticButton->setMinimumWidth(150);
-    m_removeChaoticButton->setToolTip("Disable the repository and remove chaotic-keyring and chaotic-mirrorlist.");
+    m_removeChaoticButton->setToolTip(tr("Disable the repository and remove chaotic-keyring and chaotic-mirrorlist."));
     connect(m_removeChaoticButton, &QPushButton::clicked, this, &SettingsWidget::onRemoveChaoticClicked);
+    ActionGate::instance().guard(m_removeChaoticButton, SystemChecks::Operation::Remove);
     removeLayout->addWidget(m_removeChaoticButton);
 
     chaoticLayout->addLayout(removeLayout);
 
     // Remove info
     auto* removeInfoLabel
-        = new QLabel("This will disable the Chaotic-AUR repository and remove its keyring and mirrorlist packages. "
-                     "Packages installed from it stay installed.",
+        = new QLabel(tr("This will disable the Chaotic-AUR repository and remove its keyring and mirrorlist packages. "
+                        "Packages installed from it stay installed."),
                      this);
     removeInfoLabel->setWordWrap(true);
     removeInfoLabel->setProperty("class", "settings-help-text");
@@ -309,6 +361,7 @@ void SettingsWidget::createMaintenanceSettings()
            "Syncing without upgrading (pacman -Sy) would leave the system in an unsupported partial-upgrade "
            "state."));
     connect(m_syncReposButton, &QPushButton::clicked, this, &SettingsWidget::onSyncReposClicked);
+    ActionGate::instance().guard(m_syncReposButton, SystemChecks::Operation::Upgrade);
     syncReposLayout->addWidget(m_syncReposButton);
 
     maintenanceLayout->addLayout(syncReposLayout);
@@ -358,63 +411,68 @@ void SettingsWidget::createMaintenanceSettings()
     m_maintenanceGroup->setLayout(maintenanceLayout);
 }
 
+QCheckBox* SettingsWidget::addRepositoryOption(QVBoxLayout* layout,
+                                               const QString& name,
+                                               const QString& label,
+                                               const QString& text,
+                                               const QString& toolTip)
+{
+    auto* checkbox = new QCheckBox(text, this);
+    checkbox->setToolTip(toolTip);
+    connect(checkbox, &QCheckBox::checkStateChanged, this, &SettingsWidget::onSettingsChanged);
+    layout->addWidget(checkbox);
+    m_repositoryOptions.append({ name, label, checkbox, false });
+    return checkbox;
+}
+
+const SettingsWidget::RepositoryOption* SettingsWidget::repositoryOption(const QString& name) const
+{
+    for (const RepositoryOption& option : m_repositoryOptions)
+    {
+        if (option.name == name)
+        {
+            return &option;
+        }
+    }
+    return nullptr;
+}
+
+bool SettingsWidget::hasRepositoryChanges() const
+{
+    for (const RepositoryOption& option : m_repositoryOptions)
+    {
+        if (option.checkbox->isChecked() != option.enabled)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 void SettingsWidget::loadCurrentSettings()
 {
-    // Check if multilib is currently enabled
-    bool multilibEnabled = isMultilibEnabledInPacmanConf();
-    m_multilibRepoCheckbox->setChecked(multilibEnabled);
-    m_originalMultilibState = multilibEnabled;
+    const QString contents = readPacmanConf();
 
-    // Check if chaotic-aur is enabled
-    bool chaoticAurEnabled = isChaoticAurEnabledInPacmanConf();
-    m_chaoticAurCheckbox->setChecked(chaoticAurEnabled);
-    m_originalChaoticAurState = chaoticAurEnabled;
-
-    spdlog::info("{}",
-                 (QString("Loaded settings: multilib=%1, chaotic-aur=%2")
-                      .arg(multilibEnabled ? "enabled" : "disabled")
-                      .arg(chaoticAurEnabled ? "enabled" : "disabled"))
-                     .toStdString());
-}
-
-bool SettingsWidget::isMultilibEnabledInPacmanConf() const
-{
-    QFile file("/etc/pacman.conf");
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+    QStringList states;
+    for (RepositoryOption& option : m_repositoryOptions)
     {
-        spdlog::error("Failed to open /etc/pacman.conf for reading");
-        return false;
+        option.enabled = PacmanConf::isRepositoryEnabled(contents, option.name);
+        const QSignalBlocker blocker(option.checkbox);
+        option.checkbox->setChecked(option.enabled);
+        states << QStringLiteral("%1=%2").arg(option.name, option.enabled ? "enabled" : "disabled");
     }
 
-    QTextStream in(&file);
-    const QString contents = in.readAll();
-    file.close();
-
-    return PacmanConf::isMultilibEnabled(contents);
+    spdlog::info("Loaded settings: {}", states.join(QStringLiteral(", ")).toStdString());
 }
 
-bool SettingsWidget::isChaoticAurEnabledInPacmanConf() const
+bool SettingsWidget::isRepositoryEnabledInPacmanConf(const QString& name)
 {
-    QFile file("/etc/pacman.conf");
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
-    {
-        spdlog::error("Failed to open /etc/pacman.conf for reading");
-        return false;
-    }
-
-    QTextStream in(&file);
-    const QString contents = in.readAll();
-    file.close();
-
-    return PacmanConf::isChaoticAurEnabled(contents);
+    return PacmanConf::isRepositoryEnabled(readPacmanConf(), name);
 }
 
 void SettingsWidget::onSettingsChanged()
 {
-    // Enable apply button when settings change
-    bool hasChanges = (m_multilibRepoCheckbox->isChecked() != m_originalMultilibState)
-        || (m_chaoticAurCheckbox->isChecked() != m_originalChaoticAurState);
-    m_applyButton->setEnabled(hasChanges);
+    m_applyButton->setEnabled(!isHelperBusy() && hasRepositoryChanges());
     m_statusLabel->hide();
 }
 
@@ -425,56 +483,49 @@ void SettingsWidget::onApplyClicked()
         return;
     }
 
-    const bool currentMultilibState = m_multilibRepoCheckbox->isChecked();
-    const bool currentChaoticAurState = m_chaoticAurCheckbox->isChecked();
+    QStringList changes;
     QList<HelperStep> steps;
-
-    // Handle multilib changes
-    if (currentMultilibState != m_originalMultilibState)
+    bool enabling = false;
+    bool enablingChaoticAur = false;
+    for (const RepositoryOption& option : std::as_const(m_repositoryOptions))
     {
-        const QString message = currentMultilibState
-            ? tr("This will enable the multilib repository in /etc/pacman.conf.\n"
-                 "You will be asked for administrator authentication.\n\n"
-                 "After enabling, upgrade the system (pacman -Syu) to fetch the new package lists.\n\n"
-                 "Do you want to continue?")
-            : tr("This will disable the multilib repository in /etc/pacman.conf.\n"
-                 "You will be asked for administrator authentication.\n\n"
-                 "Do you want to continue?");
-        if (QMessageBox::question(this, tr("Confirm Repository Change"), message, QMessageBox::Yes | QMessageBox::No)
-            != QMessageBox::Yes)
+        const bool wanted = option.checkbox->isChecked();
+        if (wanted == option.enabled)
         {
-            return;
+            continue;
         }
-        steps << [this, currentMultilibState]()
-        { return m_helper->setRepositoryEnabled(QStringLiteral("multilib"), currentMultilibState); };
+        changes << (wanted ? tr("Enable %1") : tr("Disable %1")).arg(option.label);
+        enabling = enabling || wanted;
+        enablingChaoticAur = enablingChaoticAur || (wanted && option.name == chaoticAur);
+        steps << [this, name = option.name, wanted]() { return m_helper->setRepositoryEnabled(name, wanted); };
     }
-
-    // Handle chaotic-aur changes
-    if (currentChaoticAurState != m_originalChaoticAurState)
-    {
-        const QString message = currentChaoticAurState
-            ? tr("This will enable the chaotic-aur repository in /etc/pacman.conf.\n"
-                 "You will be asked for administrator authentication.\n\n"
-                 "chaotic-keyring and chaotic-mirrorlist are installed from the ALG repository first, if "
-                 "needed.\n\n"
-                 "After enabling, upgrade the system (pacman -Syu) to fetch the new package lists.\n\n"
-                 "Do you want to continue?")
-            : tr("This will disable the chaotic-aur repository in /etc/pacman.conf.\n"
-                 "You will be asked for administrator authentication.\n\n"
-                 "Do you want to continue?");
-        if (QMessageBox::question(this, tr("Confirm Repository Change"), message, QMessageBox::Yes | QMessageBox::No)
-            != QMessageBox::Yes)
-        {
-            return;
-        }
-        steps << [this, currentChaoticAurState]()
-        { return m_helper->setRepositoryEnabled(QStringLiteral("chaotic-aur"), currentChaoticAurState); };
-    }
-
     if (steps.isEmpty())
     {
         return;
     }
+
+    QString message = tr("This will change /etc/pacman.conf:\n%1\n\nYou will be asked for administrator "
+                         "authentication.")
+                          .arg(QStringLiteral("\u2022 ") + changes.join(QStringLiteral("\n\u2022 ")));
+    if (enablingChaoticAur)
+    {
+        message += QStringLiteral("\n\n")
+            + tr("Chaotic-AUR's signing key is received and locally signed, and chaotic-keyring and "
+                 "chaotic-mirrorlist are installed from Chaotic-AUR, before the repository is enabled. This needs "
+                 "an internet connection.");
+    }
+    if (enabling)
+    {
+        message += QStringLiteral("\n\n")
+            + tr("After enabling, upgrade the system (pacman -Syu) to fetch the new package lists.");
+    }
+    message += QStringLiteral("\n\n") + tr("Do you want to continue?");
+    if (QMessageBox::question(this, tr("Confirm Repository Change"), message, QMessageBox::Yes | QMessageBox::No)
+        != QMessageBox::Yes)
+    {
+        return;
+    }
+
     setStatus(tr("Applying repository changes..."), "status-msg-info");
     runHelperSteps(steps, [this](bool success, const QString& message) { onRepositoryChangeDone(success, message); });
 }
@@ -495,23 +546,36 @@ void SettingsWidget::onRepositoryChangeDone(bool success, const QString& message
 
 void SettingsWidget::reloadRepositoryState()
 {
-    const bool oldMultilib = m_originalMultilibState;
-    const bool oldChaoticAur = m_originalChaoticAurState;
+    QList<bool> before;
+    for (const RepositoryOption& option : std::as_const(m_repositoryOptions))
+    {
+        before << option.enabled;
+    }
 
     // The helper may have applied only part of the changes: show what
     // pacman.conf says now.
     loadCurrentSettings();
     onSettingsChanged();
 
-    if (m_originalMultilibState != oldMultilib)
+    bool changed = false;
+    for (qsizetype i = 0; i < m_repositoryOptions.size(); ++i)
     {
-        emit multilibStatusChanged(m_originalMultilibState);
+        const RepositoryOption& option = m_repositoryOptions[i];
+        if (option.enabled == before[i])
+        {
+            continue;
+        }
+        changed = true;
+        if (option.checkbox == m_multilibRepoCheckbox)
+        {
+            emit multilibStatusChanged(option.enabled);
+        }
+        else if (option.checkbox == m_chaoticAurCheckbox)
+        {
+            emit chaoticAurStatusChanged(option.enabled);
+        }
     }
-    if (m_originalChaoticAurState != oldChaoticAur)
-    {
-        emit chaoticAurStatusChanged(m_originalChaoticAurState);
-    }
-    if (m_originalMultilibState != oldMultilib || m_originalChaoticAurState != oldChaoticAur)
+    if (changed)
     {
         // Pick up the new repository configuration.
         AlpmWrapper::instance().refreshDatabases();
@@ -536,12 +600,14 @@ void SettingsWidget::offerSystemUpgrade()
 
 bool SettingsWidget::isMultilibEnabled() const
 {
-    return m_multilibRepoCheckbox->isChecked() && (m_multilibRepoCheckbox->isChecked() == m_originalMultilibState);
+    const RepositoryOption* option = repositoryOption(QStringLiteral("multilib"));
+    return option && option->enabled && option->checkbox->isChecked();
 }
 
 bool SettingsWidget::isChaoticAurEnabled() const
 {
-    return m_chaoticAurCheckbox->isChecked() && (m_chaoticAurCheckbox->isChecked() == m_originalChaoticAurState);
+    const RepositoryOption* option = repositoryOption(chaoticAur);
+    return option && option->enabled && option->checkbox->isChecked();
 }
 
 void SettingsWidget::applySettings()
@@ -623,20 +689,20 @@ void SettingsWidget::onSetupChaoticClicked()
     {
         return;
     }
-    if (isChaoticAurEnabledInPacmanConf())
-    {
-        QMessageBox::information(
-            this, tr("Chaotic-AUR"), tr("The Chaotic-AUR repository is already set up and enabled."));
-        return;
-    }
+    // Run again even when enabled: the key may be missing from a new pacman
+    // keyring (the live ISO creates one on every boot).
+    const bool alreadyEnabled = isRepositoryEnabledInPacmanConf(chaoticAur);
 
     QMessageBox msgBox(this);
     msgBox.setIcon(QMessageBox::Question);
     msgBox.setWindowTitle(tr("Setup Chaotic-AUR"));
-    msgBox.setText(tr("Set up the Chaotic-AUR repository?"));
+    msgBox.setText(alreadyEnabled ? tr("Chaotic-AUR is already enabled. Run its setup again?")
+                                  : tr("Set up the Chaotic-AUR repository?"));
     msgBox.setInformativeText(tr("This will:\n"
-                                 "1. Install chaotic-keyring and chaotic-mirrorlist from the ALG repository\n"
-                                 "2. Enable the [chaotic-aur] repository in /etc/pacman.conf\n\n"
+                                 "1. Receive Chaotic-AUR's signing key from keyserver.ubuntu.com and locally sign "
+                                 "it in the pacman keyring\n"
+                                 "2. Install chaotic-keyring and chaotic-mirrorlist from cdn-mirror.chaotic.cx\n"
+                                 "3. Enable the [chaotic-aur] repository in /etc/pacman.conf\n\n"
                                  "This requires an internet connection and administrator authentication."));
     msgBox.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
     msgBox.setDefaultButton(QMessageBox::Yes);
@@ -687,7 +753,7 @@ void SettingsWidget::onRemoveChaoticClicked()
     // The repository first: pacman.conf must not include a mirrorlist that
     // is about to be removed.
     QList<HelperStep> steps;
-    if (isChaoticAurEnabledInPacmanConf())
+    if (isRepositoryEnabledInPacmanConf(chaoticAur))
     {
         steps << [this]() { return m_helper->setRepositoryEnabled(QStringLiteral("chaotic-aur"), false); };
     }
@@ -761,17 +827,11 @@ void SettingsWidget::updateHelperButtons()
     m_setupChaoticButton->setEnabled(!busy);
     m_removeChaoticButton->setEnabled(!busy);
     m_removeLockButton->setEnabled(!busy);
-    m_multilibRepoCheckbox->setEnabled(!busy);
-    m_chaoticAurCheckbox->setEnabled(!busy);
-    if (busy)
+    for (const RepositoryOption& option : std::as_const(m_repositoryOptions))
     {
-        m_applyButton->setEnabled(false);
+        option.checkbox->setEnabled(!busy);
     }
-    else
-    {
-        m_applyButton->setEnabled((m_multilibRepoCheckbox->isChecked() != m_originalMultilibState)
-                                  || (m_chaoticAurCheckbox->isChecked() != m_originalChaoticAurState));
-    }
+    m_applyButton->setEnabled(!busy && hasRepositoryChanges());
 }
 
 void SettingsWidget::onHelperOperationStarted(HelperClient::RequestId request, const QString& operationId)

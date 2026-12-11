@@ -1,8 +1,11 @@
 #ifndef PACKAGE_DETAILS_DIALOG_H
 #define PACKAGE_DETAILS_DIALOG_H
 
+#include "../core/operation_progress.h"
 #include "../core/package_commands.h"
+#include "../core/progress_tracker.h"
 #include "../utils/types.h"
+#include "operation_log_view.h"
 #include <QDialog>
 #include <QFutureWatcher>
 #include <QLabel>
@@ -17,6 +20,8 @@
  * Memory Management:
  * - All Qt widget members use Qt parent-child ownership (raw pointers are non-owning)
  */
+class FailureExplanation;
+
 class PackageDetailsDialog : public QDialog
 {
     Q_OBJECT
@@ -32,7 +37,6 @@ private:
     void showProgress(const QString& message);
     void hideProgress();
     void toggleLogViewer();
-    void parseProgressOutput(const QString& output);
     QString findDesktopFile() const;
     bool verifyDesktopFile(const QString& desktopFilePath, const QStringList& nameVariants) const;
     void launchApplication();
@@ -71,20 +75,18 @@ private:
     QWidget* m_progressWidget = nullptr;
 
     // Log viewer (Qt parent-child managed)
-    QTextEdit* m_logViewer = nullptr;
+    OperationLogView* m_logViewer = nullptr;
     QPushButton* m_toggleLogButton = nullptr;
     QWidget* m_logWidget = nullptr;
     bool m_logVisible = false;
+    // Why the last operation failed, above the log.
+    FailureExplanation* m_failureExplanation = nullptr;
 
     // Pending-update check for the partial-upgrade guardrail.
     QFutureWatcher<QVector<UpdateInfo>>* m_updatesWatcher = nullptr;
-    // Set when "Upgrade System First" was chosen: install once it succeeds.
-    bool m_installAfterUpgrade = false;
 
-    // Progress tracking
-    QString m_currentOperation;
-    int m_totalPackages = 0;
-    int m_currentPackage = 0;
+    // What the progress label and bar show.
+    ProgressTracker m_progress;
 
 private slots:
     void onInstall();
@@ -92,6 +94,8 @@ private slots:
     void onUninstall();
     void onOperationStarted(const QString& message);
     void onOperationOutput(const QString& output);
+    void onOperationProgress(const OperationProgress& progress);
+    void onOperationStatus(const QString& text, int percent);
     void onOperationCompleted(bool success, const QString& message);
     void onOperationError(const QString& error);
 };

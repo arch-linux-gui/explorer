@@ -1,0 +1,11 @@
+[?25l:: Synchronizing package databases...
+ test
+[1F test                                                                                        562.0   B  0.00   B/s 00:00 [########################################################################] 100% test                                                                                        562.0   B   549 KiB/s 00:00 [########################################################################] 100%[1Eresolving dependencies...
+warning: cannot resolve "missing-lib>=2", a dependency of "needs-missing"
+:: The following package cannot be upgraded due to unresolvable dependencies:
+      needs-missing
+
+:: Do you want to skip the above package for this upgrade? [y/N] 
+error: failed to prepare transaction (could not satisfy dependencies)
+:: unable to satisfy dependency 'missing-lib>=2' required by needs-missing
+[?25h

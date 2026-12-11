@@ -5,15 +5,19 @@
 #include "core/pacman_conf.h"
 #include "core/pacman_conf_edit.h"
 #include "helper_commands.h"
+#include "keyring_refresh.h"
 #include "polkit_authority.h"
-#include "proc_scan.h"
+#include "pseudo_terminal.h"
 #include "staging.h"
+#include "stale_lock.h"
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
+#include <QSocketNotifier>
 #include <QUuid>
 #include <QtConcurrent/QtConcurrentRun>
 
@@ -46,10 +50,20 @@ struct HelperService::Operation
     OutputBuffer output;
     bool cancelled = false;
     QPointer<QProcess> process;
-    std::function<bool()> onSuccess;  // runs after pacman exits with 0
+    std::function<void()> onSuccess;  // runs after the process exits with 0
+    QString failure;  // last output line if the process fails
+    QStringList processOutput;  // the current process's lines
     QPointer<QFutureWatcher<Staging::Result>> staging;
     QList<QDBusUnixFileDescriptor> packageFiles;  // kept open while staging
     QString stagingDirectory;
+    // pacman's output, while it runs on a pseudo-terminal.
+    std::unique_ptr<PseudoTerminal> terminal;
+    QPointer<QSocketNotifier> terminalNotifier;
+    PacmanOutput pacmanOutput;
+    // For the timings in the log: since beginOperation().
+    QElapsedTimer elapsed;
+    bool sawOutput = false;
+    OperationProgress::Phase loggedPhase = OperationProgress::Phase::Preparing;
 };
 
 HelperService::HelperService(const HelperConfig& config, const QDBusConnection& bus, QObject* parent)
@@ -160,6 +174,86 @@ QString HelperService::Upgrade()
     return { };
 }
 
+QString HelperService::RefreshKeyring()
+{
+    if (m_operation)
+    {
+        sendErrorReply(QString::fromLatin1(HelperDBus::errorBusy), busyText());
+        return { };
+    }
+    // It installs and upgrades packages, like Upgrade.
+    authorizeThen(HelperDBus::actionManagePackages,
+                  [this](const QDBusMessage& request)
+                  {
+                      if (rejectIfBusy(request))
+                      {
+                          return;
+                      }
+                      beginOperation(request);
+                      // The -Su follows the -Sy in the same operation, so the
+                      // newer databases never stay behind with only the keyring
+                      // upgraded: no partial upgrade is left.
+                      startProcess(m_config.pacman,
+                                   KeyringRefresh::updateKeyring(),
+                                   [this]() { startPacman(KeyringRefresh::upgradeSystem()); });
+                  });
+    return { };
+}
+
+QString HelperService::UpgradeAndInstall(const QStringList& names)
+{
+    QString error;
+    if (!HelperCommands::validatePackageNames(names, error))
+    {
+        sendErrorReply(QString::fromLatin1(HelperDBus::errorInvalidArgument), error);
+        return { };
+    }
+    if (m_operation)
+    {
+        sendErrorReply(QString::fromLatin1(HelperDBus::errorBusy), busyText());
+        return { };
+    }
+    authorizeThen(HelperDBus::actionManagePackages,
+                  [this, names](const QDBusMessage& request)
+                  {
+                      if (rejectIfBusy(request))
+                      {
+                          return;
+                      }
+                      beginOperation(request);
+                      startPacman(HelperCommands::upgradeAndInstall(names));
+                  });
+    return { };
+}
+
+QString HelperService::UpgradeAndInstallDeps(const QStringList& names)
+{
+    QString error;
+    if (!HelperCommands::validatePackageNames(names, error))
+    {
+        sendErrorReply(QString::fromLatin1(HelperDBus::errorInvalidArgument), error);
+        return { };
+    }
+    if (m_operation)
+    {
+        sendErrorReply(QString::fromLatin1(HelperDBus::errorBusy), busyText());
+        return { };
+    }
+    authorizeThen(HelperDBus::actionManagePackages,
+                  [this, names](const QDBusMessage& request)
+                  {
+                      if (rejectIfBusy(request))
+                      {
+                          return;
+                      }
+                      beginOperation(request);
+                      startProcess(m_config.pacman,
+                                   HelperCommands::upgradeAndInstall(names),
+                                   [this, names]() { startPacman(HelperCommands::markAsDependencies(names)); });
+                  });
+    return { };
+}
+
 QString HelperService::InstallBuilt(const QList<QDBusUnixFileDescriptor>& packageFiles, bool asDeps)
 {
     if (packageFiles.isEmpty() || packageFiles.size() > maxPackageFiles)
@@ -225,7 +319,7 @@ QString HelperService::SetRepositoryEnabled(const QString& repository, bool enab
     if (!HelperCommands::isConfigurableRepository(repository))
     {
         sendErrorReply(QString::fromLatin1(HelperDBus::errorInvalidArgument),
-                       QStringLiteral("only multilib and chaotic-aur can be configured"));
+                       QStringLiteral("only multilib, chaotic-aur, alg-repo and alg-settings can be configured"));
         return { };
     }
     if (m_operation)
@@ -241,12 +335,12 @@ QString HelperService::SetRepositoryEnabled(const QString& repository, bool enab
                           return;
                       }
                       beginOperation(request);
-                      if (enabled && repository == QLatin1String("chaotic-aur"))
+                      if (enabled && repository == QLatin1String(ChaoticAur::repository))
                       {
                           // The repository is unusable without its key and
-                          // mirrorlist; ALG ships both in [alg-repo].
-                          startPacman(HelperCommands::installChaoticKeyring(),
-                                      [this, repository, enabled]() { return rewritePacmanConf(repository, enabled); });
+                          // mirrorlist. The key is set up on every run: the
+                          // keyring may be new (the live ISO makes one per boot).
+                          runChaoticAurSetup(ChaoticAur::setupSteps());
                           return;
                       }
                       finishOperation(rewritePacmanConf(repository, enabled));
@@ -305,15 +399,64 @@ bool HelperService::RemoveStaleLock()
                           return;
                       }
                       const QString lock = QDir(dbPath()).filePath(QStringLiteral("db.lck"));
-                      bool removed = false;
-                      if (QFileInfo::exists(lock) && !ProcScan::isProcessRunning(m_config.procRoot, "pacman"))
+                      QString error;
+                      const StaleLock::Result result = StaleLock::removeIfStale(lock, m_config.procRoot, &error);
+                      if (result != StaleLock::Result::NoLock)
                       {
-                          removed = QFile::remove(lock);
-                          spdlog::info("removed stale lock {}: {}", lock.toStdString(), removed);
+                          spdlog::info("stale lock {}: {} {}",
+                                       lock.toStdString(),
+                                       StaleLock::resultName(result),
+                                       error.toStdString());
                       }
-                      m_bus.send(request.createReply(QVariant(removed)));
+                      m_bus.send(request.createReply(QVariant(result == StaleLock::Result::Removed)));
                   });
     return false;
+}
+
+QString HelperService::InitializeKeyring()
+{
+    if (m_operation)
+    {
+        sendErrorReply(QString::fromLatin1(HelperDBus::errorBusy), busyText());
+        return { };
+    }
+    authorizeThen(HelperDBus::actionManagePackages,
+                  [this](const QDBusMessage& request)
+                  {
+                      if (rejectIfBusy(request))
+                      {
+                          return;
+                      }
+                      // Counted like an authorization: the helper must not
+                      // exit while systemd is being asked.
+                      ++m_pendingAuthorizations;
+                      updateIdleTimer();
+                      SystemdUnit::queryState(
+                          m_bus,
+                          QString::fromLatin1(SystemdUnit::pacmanInit),
+                          this,
+                          [this, request](SystemdUnit::State pacmanInit)
+                          {
+                              --m_pendingAuthorizations;
+                              updateIdleTimer();
+                              if (rejectIfBusy(request))
+                              {
+                                  return;
+                              }
+                              const QString lock = QDir(dbPath()).filePath(QStringLiteral("db.lck"));
+                              const QString refusal = KeyringSetup::refusal(
+                                  QFileInfo(lock).exists() || QFileInfo(lock).isSymLink(), pacmanInit);
+                              if (!refusal.isEmpty())
+                              {
+                                  spdlog::info("InitializeKeyring refused: {}", refusal.toStdString());
+                                  replyError(request, HelperDBus::errorFailed, refusal);
+                                  return;
+                              }
+                              beginOperation(request);
+                              runKeyringSetup(KeyringSetup::steps());
+                          });
+                  });
+    return { };
 }
 
 // ---------------------------------------------------------------------------
@@ -366,6 +509,7 @@ HelperService::Operation& HelperService::beginOperation(const QDBusMessage& requ
     m_operation = std::make_unique<Operation>();
     m_operation->id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     m_operation->owner = request.service();
+    m_operation->elapsed.start();
     spdlog::info("operation {} ({}) for {}",
                  m_operation->id.toStdString(),
                  request.member().toStdString(),
@@ -380,15 +524,74 @@ HelperService::Operation& HelperService::beginOperation(const QDBusMessage& requ
 // pacman
 // ---------------------------------------------------------------------------
 
-void HelperService::startPacman(const QStringList& arguments, std::function<bool()> onSuccess)
+void HelperService::startPacman(const QStringList& arguments)
 {
+    startProcess(m_config.pacman, arguments);
+}
+
+void HelperService::startProcess(const QString& program,
+                                 const QStringList& arguments,
+                                 std::function<void()> onSuccess,
+                                 const QString& failure)
+{
+    if (m_operation->process)
+    {
+        m_operation->process->deleteLater();  // a finished earlier step
+    }
+    // An earlier step's terminal: stop watching it before closing it.
+    if (m_operation->terminalNotifier)
+    {
+        m_operation->terminalNotifier->setEnabled(false);
+        m_operation->terminalNotifier->deleteLater();
+    }
+    m_operation->terminal.reset();
+    m_operation->pacmanOutput = PacmanOutput();
+
     auto* process = new QProcess(this);
-    process->setProgram(m_config.pacman);
+    process->setProgram(program);
     process->setArguments(arguments);
     process->setProcessChannelMode(QProcess::MergedChannels);
     process->setStandardInputFile(QProcess::nullDevice());
     m_operation->process = process;
+
+    // pacman on a terminal: progress bars, and output as it happens.
+    // pacman-key's short output is read from a pipe as before.
+    if (program == m_config.pacman)
+    {
+        auto terminal = std::make_unique<PseudoTerminal>();
+        QString error;
+        if (terminal->open(error))
+        {
+            terminal->attach(*process);
+            // The parser reads pacman's English messages; UTF-8 for the rest.
+            QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+            environment.insert(QStringLiteral("LC_ALL"), QStringLiteral("C.UTF-8"));
+            environment.remove(QStringLiteral("LANGUAGE"));
+            environment.remove(QStringLiteral("COLUMNS"));
+            process->setProcessEnvironment(environment);
+
+            auto* notifier = new QSocketNotifier(terminal->masterFd(), QSocketNotifier::Read, this);
+            connect(notifier,
+                    &QSocketNotifier::activated,
+                    this,
+                    [this, notifier]()
+                    {
+                        if (m_operation && m_operation->terminalNotifier == notifier)
+                        {
+                            onTerminalOutput();
+                        }
+                    });
+            m_operation->terminal = std::move(terminal);
+            m_operation->terminalNotifier = notifier;
+        }
+        else
+        {
+            spdlog::warn("{}; reading pacman's output from a pipe, without progress", error.toStdString());
+        }
+    }
     m_operation->onSuccess = std::move(onSuccess);
+    m_operation->failure = failure;
+    m_operation->processOutput.clear();
 
     connect(process,
             &QProcess::started,
@@ -432,8 +635,58 @@ void HelperService::startPacman(const QStringList& arguments, std::function<bool
                 }
             });
 
-    spdlog::info("running {} {}", m_config.pacman.toStdString(), arguments.join(' ').toStdString());
+    spdlog::info("running {} {} ({} ms into operation {})",
+                 program.toStdString(),
+                 arguments.join(' ').toStdString(),
+                 m_operation->elapsed.elapsed(),
+                 m_operation->id.toStdString());
     process->start();
+    if (m_operation->terminal)
+    {
+        // The child has its copies (or failed to start); keeping ours would
+        // keep the terminal open after pacman exits.
+        m_operation->terminal->closeSlave();
+    }
+}
+
+void HelperService::runChaoticAurSetup(QList<ChaoticAur::Step> steps)
+{
+    if (steps.isEmpty())
+    {
+        finishOperation(rewritePacmanConf(QString::fromLatin1(ChaoticAur::repository), true));
+        return;
+    }
+    const ChaoticAur::Step step = steps.takeFirst();
+    const QString& program = step.program == ChaoticAur::Program::PacmanKey ? m_config.pacmanKey : m_config.pacman;
+    startProcess(
+        program,
+        step.arguments,
+        [this, step, steps = std::move(steps)]()
+        {
+            if (step.checkFingerprint && !ChaoticAur::listsPinnedKey(m_operation->processOutput.join('\n')))
+            {
+                sendOutput(step.failure);
+                finishOperation(false);
+                return;
+            }
+            runChaoticAurSetup(steps);
+        },
+        step.failure);
+}
+
+void HelperService::runKeyringSetup(QList<KeyringSetup::Step> steps)
+{
+    if (steps.isEmpty())
+    {
+        finishOperation(true);
+        return;
+    }
+    const KeyringSetup::Step step = steps.takeFirst();
+    startProcess(
+        m_config.pacmanKey,
+        step.arguments,
+        [this, steps = std::move(steps)]() { runKeyringSetup(steps); },
+        step.failure);
 }
 
 void HelperService::onPacmanOutput()
@@ -443,14 +696,77 @@ void HelperService::onPacmanOutput()
     {
         sendOutputSignal(line);
     }
+    // Bounded like the tail: only short outputs (pacman-key --finger) are read.
+    m_operation->processOutput << lines;
+    if (m_operation->processOutput.size() > OutputBuffer::defaultTailLines)
+    {
+        m_operation->processOutput.remove(0, m_operation->processOutput.size() - OutputBuffer::defaultTailLines);
+    }
+}
+
+void HelperService::onTerminalOutput()
+{
+    PseudoTerminal& terminal = *m_operation->terminal;
+    const QByteArray data = terminal.readAvailable();
+    if (!data.isEmpty() && !m_operation->sawOutput)
+    {
+        m_operation->sawOutput = true;
+        spdlog::info("first output after {} ms", m_operation->elapsed.elapsed());
+    }
+    handleTerminalUpdate(m_operation->pacmanOutput.feed(data));
+    if (terminal.atEnd() && m_operation->terminalNotifier)
+    {
+        // Readable for good (EIO) once pacman is gone.
+        m_operation->terminalNotifier->setEnabled(false);
+    }
+}
+
+void HelperService::handleTerminalUpdate(const PacmanOutput::Update& update)
+{
+    for (const QString& line : update.lines)
+    {
+        sendOutput(line);
+    }
+    m_operation->processOutput << update.lines;
+    if (m_operation->processOutput.size() > OutputBuffer::defaultTailLines)
+    {
+        m_operation->processOutput.remove(0, m_operation->processOutput.size() - OutputBuffer::defaultTailLines);
+    }
+    if (!update.progressChanged)
+    {
+        return;
+    }
+    const OperationProgress& progress = m_operation->pacmanOutput.progress();
+    if (progress.phase != m_operation->loggedPhase)
+    {
+        m_operation->loggedPhase = progress.phase;
+        spdlog::info("phase {} at {}% after {} ms",
+                     OperationProgressText::phaseName(progress.phase).toStdString(),
+                     progress.percent,
+                     m_operation->elapsed.elapsed());
+    }
+    sendProgressSignal(progress);
 }
 
 void HelperService::onPacmanFinished(int exitCode, QProcess::ExitStatus exitStatus)
 {
+    spdlog::info(
+        "{} exited after {} ms", m_operation->process->program().toStdString(), m_operation->elapsed.elapsed());
+    if (m_operation->terminal)
+    {
+        // What pacman wrote before it exited is still in the terminal.
+        onTerminalOutput();
+        handleTerminalUpdate(m_operation->pacmanOutput.finish());
+        if (m_operation->terminalNotifier)
+        {
+            m_operation->terminalNotifier->setEnabled(false);
+        }
+    }
     onPacmanOutput();
     for (const QString& line : m_operation->output.finish())
     {
         sendOutputSignal(line);
+        m_operation->processOutput << line;
     }
 
     if (m_operation->cancelled)
@@ -461,14 +777,25 @@ void HelperService::onPacmanFinished(int exitCode, QProcess::ExitStatus exitStat
     }
     if (exitStatus != QProcess::NormalExit || exitCode != 0)
     {
+        const QString name = m_operation->process->program() == m_config.pacmanKey ? QStringLiteral("pacman-key")
+                                                                                   : QStringLiteral("pacman");
         m_operation->output.addLine(exitStatus == QProcess::NormalExit
-                                        ? QStringLiteral("pacman exited with code %1").arg(exitCode)
-                                        : QStringLiteral("pacman crashed"));
+                                        ? QStringLiteral("%1 exited with code %2").arg(name).arg(exitCode)
+                                        : QStringLiteral("%1 crashed").arg(name));
+        if (!m_operation->failure.isEmpty())
+        {
+            m_operation->output.addLine(m_operation->failure);
+        }
         finishOperation(false);
         return;
     }
-    const std::function<bool()> onSuccess = m_operation->onSuccess;
-    finishOperation(onSuccess ? onSuccess() : true);
+    const std::function<void()> onSuccess = std::move(m_operation->onSuccess);
+    if (onSuccess)
+    {
+        onSuccess();
+        return;
+    }
+    finishOperation(true);
 }
 
 void HelperService::onPacmanError(QProcess::ProcessError error)
@@ -476,8 +803,12 @@ void HelperService::onPacmanError(QProcess::ProcessError error)
     // Other errors are followed by finished(); FailedToStart is not.
     if (error == QProcess::FailedToStart)
     {
-        m_operation->output.addLine(
-            QStringLiteral("cannot start %1: %2").arg(m_config.pacman, m_operation->process->errorString()));
+        m_operation->output.addLine(QStringLiteral("cannot start %1: %2")
+                                        .arg(m_operation->process->program(), m_operation->process->errorString()));
+        if (!m_operation->failure.isEmpty())
+        {
+            m_operation->output.addLine(m_operation->failure);
+        }
         finishOperation(false);
     }
 }
@@ -521,10 +852,8 @@ bool HelperService::rewritePacmanConf(const QString& repository, bool enabled)
     file.close();
 
     const QString updated = PacmanConfEdit::setRepositoryEnabled(
-        contents, repository, enabled, HelperCommands::defaultInclude(repository));
-    const bool nowEnabled = repository == QLatin1String("multilib") ? PacmanConf::isMultilibEnabled(updated)
-                                                                    : PacmanConf::isChaoticAurEnabled(updated);
-    if (nowEnabled != enabled)
+        contents, repository, enabled, HelperCommands::defaultSectionBody(repository));
+    if (PacmanConf::isRepositoryEnabled(updated, repository) != enabled)
     {
         sendOutput(QStringLiteral("cannot change [%1] in %2: unexpected file layout").arg(repository, path));
         return false;
@@ -577,10 +906,24 @@ void HelperService::sendOutputSignal(const QString& line)
     m_bus.send(signal);
 }
 
+void HelperService::sendProgressSignal(const OperationProgress& progress)
+{
+    QDBusMessage signal = QDBusMessage::createTargetedSignal(m_operation->owner,
+                                                             QString::fromLatin1(HelperDBus::objectPath),
+                                                             QString::fromLatin1(HelperDBus::interfaceName),
+                                                             QStringLiteral("OperationProgress"));
+    signal << m_operation->id << OperationProgressText::phaseName(progress.phase) << progress.percent
+           << progress.current << progress.total << progress.item;
+    m_bus.send(signal);
+}
+
 void HelperService::finishOperation(bool success, const QString& message)
 {
     const QString text = !message.isEmpty() ? message : success ? QString() : m_operation->output.tail();
-    spdlog::info("operation {} finished: {}", m_operation->id.toStdString(), success ? "success" : "failure");
+    spdlog::info("operation {} finished after {} ms: {}",
+                 m_operation->id.toStdString(),
+                 m_operation->elapsed.elapsed(),
+                 success ? "success" : "failure");
 
     QDBusMessage signal = QDBusMessage::createTargetedSignal(m_operation->owner,
                                                              QString::fromLatin1(HelperDBus::objectPath),
@@ -592,6 +935,12 @@ void HelperService::finishOperation(bool success, const QString& message)
     if (m_operation->process)
     {
         m_operation->process->deleteLater();
+    }
+    if (m_operation->terminalNotifier)
+    {
+        // Before the terminal is closed with the operation.
+        m_operation->terminalNotifier->setEnabled(false);
+        m_operation->terminalNotifier->deleteLater();
     }
     Staging::removeDirectory(m_operation->stagingDirectory);
     m_operation.reset();

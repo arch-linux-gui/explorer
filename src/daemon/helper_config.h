@@ -14,6 +14,7 @@ struct HelperConfig
 {
     bool sessionBus = false;
     QString pacman = QStringLiteral("/usr/bin/pacman");
+    QString pacmanKey = QStringLiteral("/usr/bin/pacman-key");
     QString pacmanConf = QStringLiteral("/etc/pacman.conf");
     QString dbPath;  // empty: DBPath from pacmanConf
     QString stagingDir = QStringLiteral("/var/cache/explorer-helper");

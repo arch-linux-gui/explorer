@@ -4,6 +4,8 @@
 #include "aur_backend.h"
 #include "operation_outcome.h"
 
+#include <QMetaMethod>
+
 PackageManager& PackageManager::instance()
 {
     static PackageManager instance;
@@ -16,6 +18,7 @@ PackageManager::PackageManager()
 {
     connect(m_helper, &HelperClient::operationStarted, this, &PackageManager::onHelperOperationStarted);
     connect(m_helper, &HelperClient::operationOutput, this, &PackageManager::onHelperOutput);
+    connect(m_helper, &HelperClient::operationProgress, this, &PackageManager::onHelperProgress);
     connect(m_helper, &HelperClient::operationFinished, this, &PackageManager::onHelperFinished);
     connect(m_helper, &HelperClient::requestFailed, this, &PackageManager::onHelperRequestFailed);
 }
@@ -43,6 +46,16 @@ void PackageManager::setAurBackend(AurBackend* backend)
     }
     m_aurBackend->setParent(this);
     connect(m_aurBackend, &AurBackend::output, this, &PackageManager::onAurOutput);
+    connect(m_aurBackend,
+            &AurBackend::progress,
+            this,
+            [this](const QString& text, int percent)
+            {
+                if (m_running == Running::Aur)
+                {
+                    emit operationStatus(text, percent);
+                }
+            });
     connect(m_aurBackend, &AurBackend::finished, this, &PackageManager::onAurFinished);
     connect(m_aurBackend, &AurBackend::failedToStart, this, &PackageManager::onAurFailedToStart);
 }
@@ -93,7 +106,8 @@ void PackageManager::installPackage(const QString& packageName, const QString& r
     }
     emit operationStarted(tr("Installing %1...").arg(packageName));
     // Official repositories and chaotic-aur: pacman through the helper.
-    startHelperOperation(m_helper->install({ packageName }), QStringLiteral("pacman -S --noconfirm -- ") + packageName);
+    startHelperOperation(m_helper->install({ packageName }),
+                         QStringLiteral("pacman -S --noconfirm --needed -- ") + packageName);
 }
 
 void PackageManager::uninstallPackage(const QString& packageName,
@@ -136,14 +150,16 @@ void PackageManager::updatePackage(const QString& packageName, const QString& re
                  QString("Updating package: %1 from %2")
                      .arg(packageName, repository.isEmpty() ? "default" : repository)
                      .toStdString());
-    // Updating one package is a reinstall of the newer version.
+    // An AUR package is rebuilt at its newer version.
     if (isAurRepository(repository))
     {
         startAurOperation(packageName, tr("Updating %1...").arg(packageName));
         return;
     }
-    emit operationStarted(tr("Updating %1...").arg(packageName));
-    startHelperOperation(m_helper->install({ packageName }), QStringLiteral("pacman -S --noconfirm -- ") + packageName);
+    // A repository package only with the rest of the system: pacman -S of
+    // it alone against newer databases would be a partial upgrade.
+    emit operationStarted(tr("Updating %1 with the rest of the system...").arg(packageName));
+    startHelperOperation(m_helper->upgrade(), QStringLiteral("pacman -Syu --noconfirm"));
 }
 
 void PackageManager::updateAllPackages(UpgradeScope scope)
@@ -165,6 +181,46 @@ void PackageManager::updateAllPackages(UpgradeScope scope)
     }
     emit operationStarted(tr("Upgrading the system..."));
     startHelperOperation(m_helper->upgrade(), QStringLiteral("pacman -Syu --noconfirm"));
+}
+
+void PackageManager::refreshKeyring()
+{
+    if (!checkCanStart(QString()))
+    {
+        return;
+    }
+    spdlog::info("Refreshing archlinux-keyring, then upgrading the system");
+    emit operationStarted(tr("Updating the signing keys and the system..."));
+    startHelperOperation(m_helper->refreshKeyring(),
+                         QStringLiteral("pacman -Sy --needed --noconfirm archlinux-keyring && pacman -Su --noconfirm"));
+}
+
+bool PackageManager::requestKeyringSetup()
+{
+    if (!isSignalConnected(QMetaMethod::fromSignal(&PackageManager::keyringSetupRequested)))
+    {
+        return false;
+    }
+    emit keyringSetupRequested();
+    return true;
+}
+
+void PackageManager::upgradeAndInstall(const QString& packageName)
+{
+    if (packageName.isEmpty())
+    {
+        emit operationError(tr("No package to install"));
+        return;
+    }
+    if (!checkCanStart(packageName))
+    {
+        return;
+    }
+
+    spdlog::info("{}", QString("Upgrading the system and installing %1").arg(packageName).toStdString());
+    emit operationStarted(tr("Updating the system and installing %1...").arg(packageName));
+    startHelperOperation(m_helper->upgradeAndInstall({ packageName }),
+                         QStringLiteral("pacman -Syu --noconfirm --needed -- ") + packageName);
 }
 
 void PackageManager::startHelperOperation(HelperClient::RequestId request, const QString& description)
@@ -221,6 +277,15 @@ void PackageManager::onHelperOutput(const QString& operationId, const QString& l
     m_outputTail.append(line + QLatin1Char('\n'));
     spdlog::debug("{}", QString("Helper output: %1").arg(line).toStdString());
     emit operationOutput(line + QLatin1Char('\n'));
+}
+
+void PackageManager::onHelperProgress(const QString& operationId, const OperationProgress& progress)
+{
+    if (m_running != Running::HelperOperation || operationId != m_operationId)
+    {
+        return;
+    }
+    emit operationProgress(progress);
 }
 
 void PackageManager::onHelperFinished(const QString& operationId, bool success, const QString& message)

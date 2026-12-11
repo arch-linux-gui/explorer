@@ -20,7 +20,10 @@ class AurBackend;
  * without one, AUR operations are refused. One operation at a time.
  *
  * Every started operation reports operationStarted(), then
- * operationOutput() chunks (one line each for helper operations), then
+ * operationOutput() chunks (one line each for helper operations) and, for
+ * helper operations, operationProgress() reports (AUR operations:
+ * operationStatus(), the status text and overall percent, -1 while
+ * unknown), then
  * exactly one of operationCompleted() (it ran; success or not) or
  * operationError() (it was refused or could not start; nothing changed).
  *
@@ -56,8 +59,22 @@ public:
     void uninstallPackage(const QString& packageName,
                           const QString& repository = QString(),
                           PackageCommands::RemoveMode mode = PackageCommands::RemoveMode::Normal);
+    // An AUR package: rebuilt by the AUR backend. A repository package: the
+    // whole system is upgraded (pacman -Syu), never the package on its own.
     void updatePackage(const QString& packageName, const QString& repository = QString());
     void updateAllPackages(UpgradeScope scope = UpgradeScope::IncludingAur);
+    // Updates archlinux-keyring, then the whole system (repositories only),
+    // in one helper operation: the fix for signature errors. The GUI asks
+    // the user first.
+    void refreshKeyring();
+    // Asks whoever offers the keyring setup (pacman-key --init/--populate)
+    // to run it: emits keyringSetupRequested(). False if nothing is
+    // connected to that signal, so the caller can explain the manual way.
+    [[nodiscard]] bool requestKeyringSetup();
+    // Installs a repository package while updates are pending: pacman -Syu
+    // --needed -- packageName, one transaction, so it is not a partial
+    // upgrade (see PartialUpgrade::planRepoInstall).
+    void upgradeAndInstall(const QString& packageName);
     void cancelRunningOperation();
     [[nodiscard]] bool isOperationRunning() const;
     // True while the running operation is the AUR backend's (a build can
@@ -74,8 +91,13 @@ public:
 signals:
     void operationStarted(const QString& message);
     void operationOutput(const QString& output);
+    void operationProgress(const OperationProgress& progress);
+    void operationStatus(const QString& text, int percent);
     void operationCompleted(bool success, const QString& message);
     void operationError(const QString& error);
+    // From requestKeyringSetup(), e.g. the "Set up keys" button of a failed
+    // operation's explanation; the launch checks' keyring setup handles it.
+    void keyringSetupRequested();
 
 private:
     enum class Running
@@ -100,6 +122,7 @@ private:
 
     void onHelperOperationStarted(HelperClient::RequestId request, const QString& operationId);
     void onHelperOutput(const QString& operationId, const QString& line);
+    void onHelperProgress(const QString& operationId, const OperationProgress& progress);
     void onHelperFinished(const QString& operationId, bool success, const QString& message);
     void
     onHelperRequestFailed(HelperClient::RequestId request, HelperClient::RequestError error, const QString& message);

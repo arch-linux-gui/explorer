@@ -20,6 +20,7 @@ void HelperClientOperations::connectClient()
 {
     connect(m_client, &HelperClient::operationStarted, this, &HelperOperations::operationStarted);
     connect(m_client, &HelperClient::operationOutput, this, &HelperOperations::operationOutput);
+    connect(m_client, &HelperClient::operationProgress, this, &HelperOperations::operationProgress);
     connect(m_client, &HelperClient::operationFinished, this, &HelperOperations::operationFinished);
     connect(m_client,
             &HelperClient::requestFailed,
@@ -31,6 +32,11 @@ void HelperClientOperations::connectClient()
 HelperOperations::RequestId HelperClientOperations::install(const QStringList& names, bool asDeps)
 {
     return m_client->install(names, asDeps);
+}
+
+HelperOperations::RequestId HelperClientOperations::upgradeAndInstallDeps(const QStringList& names)
+{
+    return m_client->upgradeAndInstallDeps(names);
 }
 
 HelperOperations::RequestId HelperClientOperations::installBuilt(const QList<QDBusUnixFileDescriptor>& packageFiles,

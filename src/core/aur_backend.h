@@ -15,7 +15,9 @@
  * Contract: after install() or upgradeAll() the backend emits output()
  * chunks and then exactly one of finished() (the operation ran) or
  * failedToStart() (nothing was done). cancel() asks the running operation
- * to stop; the result still arrives through finished().
+ * to stop; the result still arrives through finished(). A backend may also
+ * emit progress(): the operation's status text and overall percentage (-1
+ * while unknown), each time it changes.
  */
 class AurBackend : public QObject
 {
@@ -41,6 +43,7 @@ public:
 
 signals:
     void output(const QString& text);
+    void progress(const QString& text, int percent);
     void finished(bool success, const QString& message);
     void failedToStart(const QString& error);
 };

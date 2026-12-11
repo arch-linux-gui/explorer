@@ -2,7 +2,10 @@
 #define UPDATES_WIDGET_H
 
 #include "../core/combined_request.h"
+#include "../core/operation_progress.h"
+#include "../core/progress_tracker.h"
 #include "../utils/types.h"
+#include "operation_log_view.h"
 #include <QFutureWatcher>
 #include <QLabel>
 #include <QLineEdit>
@@ -15,6 +18,7 @@
 #include <QWidget>
 
 class AurHelper;
+class FailureExplanation;
 class UpdateItem;
 
 /**
@@ -80,8 +84,12 @@ private:
     QLabel* m_progressLabel = nullptr;
     QPushButton* m_toggleLogButton = nullptr;
     QWidget* m_logWidget = nullptr;
-    QTextEdit* m_logViewer = nullptr;
+    OperationLogView* m_logViewer = nullptr;
     bool m_logVisible = false;
+    // Why the last operation failed, above the log.
+    FailureExplanation* m_failureExplanation = nullptr;
+    // What the progress label and bar show.
+    ProgressTracker m_progress;
 
     QVector<UpdateInfo> m_updates;
     QVector<UpdateInfo> m_filteredUpdates;
@@ -97,6 +105,8 @@ private slots:
     void onSearchTextChanged(const QString& text);
     void onOperationStarted(const QString& message);
     void onOperationOutput(const QString& output);
+    void onOperationProgress(const OperationProgress& progress);
+    void onOperationStatus(const QString& text, int percent);
     void onOperationCompleted(bool success, const QString& message);
     void onOperationError(const QString& error);
 };

@@ -5,17 +5,21 @@
 #include "../utils/logging.h"
 #include "home_widget.h"
 #include "installed_widget.h"
+#include "partial_upgrade_prompt.h"
 #include "pkgbuild_review_dialog.h"
 #include "search_widget.h"
 #include "settings_widget.h"
+#include "system_check_strip.h"
 #include "updates_widget.h"
 #include "utils/version.h"
 #include <QAction>
 #include <QApplication>
 #include <QFile>
+#include <QHBoxLayout>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QVBoxLayout>
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent)
@@ -92,7 +96,31 @@ void MainWindow::setupUi()
     m_tabWidget->setTabPosition(QTabWidget::North);
     m_tabWidget->setMovable(false);
 
-    setCentralWidget(m_tabWidget.get());
+    // The system checks above the tabs; the strip hides itself when all pass.
+    auto* central = new QWidget(this);
+    auto* centralLayout = new QVBoxLayout(central);
+    centralLayout->setContentsMargins(0, 0, 0, 0);
+    centralLayout->setSpacing(0);
+    auto* stripLayout = new QHBoxLayout();
+    stripLayout->setContentsMargins(8, 6, 8, 2);
+    m_checkStrip = new SystemCheckStrip(central);
+    stripLayout->addWidget(m_checkStrip);
+    centralLayout->addLayout(stripLayout);
+    centralLayout->addWidget(m_tabWidget.get());
+    // The upgrade's progress is shown on the Updates page.
+    connect(m_checkStrip,
+            &SystemCheckStrip::systemUpdateStarted,
+            this,
+            [this]() { m_tabWidget->setCurrentWidget(m_updatesWidget); });
+    connect(m_settingsWidget, &SettingsWidget::multilibStatusChanged, m_checkStrip, &SystemCheckStrip::recheck);
+    connect(m_settingsWidget, &SettingsWidget::chaoticAurStatusChanged, m_checkStrip, &SystemCheckStrip::recheck);
+    // A failed operation's "Set Up Keys" button runs the strip's keyring setup.
+    connect(&PackageManager::instance(),
+            &PackageManager::keyringSetupRequested,
+            m_checkStrip,
+            &SystemCheckStrip::setUpKeys);
+
+    setCentralWidget(central);
     createMenuBar();
 }
 
@@ -112,7 +140,52 @@ void MainWindow::setupAurBackend()
                     m_reviewDialog->close();
                 }
             });
+    connect(backend, &AurPipelineBackend::upgradeConfirmationRequested, this, &MainWindow::showUpgradeConfirmation);
+    connect(backend,
+            &AurPipelineBackend::upgradeConfirmationWithdrawn,
+            this,
+            [this](quint64 /*confirmationId*/)
+            {
+                if (m_upgradeConfirmation)
+                {
+                    m_upgradeConfirmation->disconnect(this);
+                    m_upgradeConfirmation->close();
+                }
+            });
     PackageManager::instance().setAurBackend(backend);
+}
+
+void MainWindow::showUpgradeConfirmation(const AurUpgradeConfirmation& confirmation)
+{
+    if (m_upgradeConfirmation)
+    {
+        m_upgradeConfirmation->disconnect(this);
+        m_upgradeConfirmation->close();
+    }
+
+    // On top of the dialog that started the operation (package details).
+    QWidget* parent = QApplication::activeModalWidget();
+    const quint64 id = confirmation.id;
+    m_upgradeConfirmation = openUpdateBeforeAurInstall(parent ? parent : this,
+                                                       confirmation.targets,
+                                                       confirmation.repoPackages,
+                                                       confirmation.plan,
+                                                       this,
+                                                       [this, id](bool accepted)
+                                                       {
+                                                           if (!m_aurBackend)
+                                                           {
+                                                               return;
+                                                           }
+                                                           if (accepted)
+                                                           {
+                                                               m_aurBackend->acceptUpgrade(id);
+                                                           }
+                                                           else
+                                                           {
+                                                               m_aurBackend->rejectUpgrade(id);
+                                                           }
+                                                       });
 }
 
 void MainWindow::showPkgbuildReview(const AurReview& review)

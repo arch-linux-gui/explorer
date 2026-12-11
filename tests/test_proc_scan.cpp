@@ -1,4 +1,4 @@
-#include "../src/daemon/proc_scan.h"
+#include "../src/core/proc_scan.h"
 
 #include <QDir>
 #include <QFile>

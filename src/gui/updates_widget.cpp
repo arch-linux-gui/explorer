@@ -4,8 +4,11 @@
 #include "../core/package_manager.h"
 #include "../core/partial_upgrade.h"
 #include "../utils/logging.h"
+#include "action_gate.h"
+#include "failure_explanation.h"
 #include "partial_upgrade_prompt.h"
 #include "plain_text_log.h"
+#include "progress_view.h"
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QMessageBox>
@@ -67,6 +70,7 @@ public:
         // Pass the whole UpdateInfo: the repository decides whether this goes
         // to pacman or to the AUR helper.
         connect(updateButton, &QPushButton::clicked, this, [this]() { emit updateRequested(m_info); });
+        ActionGate::instance().guard(updateButton, SystemChecks::Operation::Upgrade);
         layout->addWidget(updateButton);
 
         setLayout(layout);
@@ -116,7 +120,7 @@ UpdatesWidget::UpdatesWidget(QWidget* parent)
     , m_progressLabel(new QLabel(this))
     , m_toggleLogButton(new QPushButton("Show Logs", this))
     , m_logWidget(new QWidget(this))
-    , m_logViewer(new QTextEdit(this))
+    , m_logViewer(new OperationLogView(this))
     , m_repoScanWatcher(new QFutureWatcher<RepoScan>(this))
     , m_aurHelper(new AurHelper(this))
 {
@@ -130,6 +134,8 @@ UpdatesWidget::UpdatesWidget(QWidget* parent)
     // Connect to PackageManager signals
     connect(&PackageManager::instance(), &PackageManager::operationStarted, this, &UpdatesWidget::onOperationStarted);
     connect(&PackageManager::instance(), &PackageManager::operationOutput, this, &UpdatesWidget::onOperationOutput);
+    connect(&PackageManager::instance(), &PackageManager::operationProgress, this, &UpdatesWidget::onOperationProgress);
+    connect(&PackageManager::instance(), &PackageManager::operationStatus, this, &UpdatesWidget::onOperationStatus);
     connect(
         &PackageManager::instance(), &PackageManager::operationCompleted, this, &UpdatesWidget::onOperationCompleted);
     connect(&PackageManager::instance(), &PackageManager::operationError, this, &UpdatesWidget::onOperationError);
@@ -160,6 +166,7 @@ void UpdatesWidget::setupUi()
     m_updateAllButton->setProperty("class", "primary-btn");
     m_updateAllButton->setEnabled(false);
     connect(m_updateAllButton, &QPushButton::clicked, this, &UpdatesWidget::onUpdateAll);
+    ActionGate::instance().guard(m_updateAllButton, SystemChecks::Operation::Upgrade);
     headerLayout->addWidget(m_updateAllButton);
 
     m_cancelButton = new QPushButton(tr("Cancel"), this);
@@ -225,6 +232,8 @@ void UpdatesWidget::setupUi()
     progressLayout->addWidget(m_toggleLogButton, 0, Qt::AlignCenter);
 
     m_progressWidget->hide();
+    m_failureExplanation = new FailureExplanation(this);
+    mainLayout->addWidget(m_failureExplanation, 0);
     mainLayout->addWidget(m_progressWidget, 0);
 
     // Log viewer section (hidden by default)
@@ -232,9 +241,7 @@ void UpdatesWidget::setupUi()
     logLayout->setContentsMargins(20, 0, 20, 20);
     logLayout->setSpacing(8);
 
-    m_logViewer->setReadOnly(true);
-    m_logViewer->setMaximumHeight(200);
-    m_logViewer->setObjectName("log-viewer");
+    m_logViewer->setMaximumLogHeight(200);
     logLayout->addWidget(m_logViewer);
 
     m_logWidget->hide();
@@ -439,34 +446,45 @@ void UpdatesWidget::onUpdateAll()
 
 void UpdatesWidget::onUpdateSingle(const UpdateInfo& info)
 {
-    auto reply = QMessageBox::question(this,
-                                       "Update Package",
-                                       QString("Are you sure you want to update %1?").arg(info.name),
-                                       QMessageBox::Yes | QMessageBox::No);
-
-    if (reply != QMessageBox::Yes)
+    // A repository package is never updated on its own: with other updates
+    // pending that would be a partial upgrade. pacman -Syu updates it, with
+    // whatever else is pending.
+    const auto plan = PartialUpgrade::planSingleUpdate(info, m_updates);
+    switch (plan.action)
     {
+    case PartialUpgrade::SingleUpdateAction::UpdateAurPackage:
+        if (QMessageBox::question(this,
+                                  tr("Update Package"),
+                                  tr("Are you sure you want to update %1?").arg(info.name),
+                                  QMessageBox::Yes | QMessageBox::No)
+            == QMessageBox::Yes)
+        {
+            PackageManager::instance().updatePackage(info.name, info.repository);
+        }
+        return;
+    case PartialUpgrade::SingleUpdateAction::UpgradeSystem:
+        // The only pending repository update: -Syu updates just this one.
+        if (QMessageBox::question(this,
+                                  tr("Update Package"),
+                                  tr("Are you sure you want to update %1?").arg(info.name),
+                                  QMessageBox::Yes | QMessageBox::No)
+            == QMessageBox::Yes)
+        {
+            PackageManager::instance().updateAllPackages(PackageManager::UpgradeScope::RepositoriesOnly);
+        }
+        return;
+    case PartialUpgrade::SingleUpdateAction::ConfirmSystemUpgrade:
+        if (askToUpdateSystemFor(this, info.name, plan))
+        {
+            spdlog::info("{}",
+                         QString("Updating the system (%1 packages) to update %2")
+                             .arg(plan.systemUpdates.size())
+                             .arg(info.name)
+                             .toStdString());
+            PackageManager::instance().updateAllPackages(PackageManager::UpgradeScope::RepositoriesOnly);
+        }
         return;
     }
-
-    // Updating one repo package while others are pending is a partial upgrade.
-    const QStringList pending = PartialUpgrade::otherPendingRepoUpdates(info.name, info.repository, m_updates);
-    if (!pending.isEmpty())
-    {
-        switch (askAboutPartialUpgrade(this, info.name, pending, tr("Update Only This Package")))
-        {
-        case PartialUpgradeChoice::UpgradeSystemFirst:
-            // A full repo upgrade includes this package's update.
-            PackageManager::instance().updateAllPackages(PackageManager::UpgradeScope::RepositoriesOnly);
-            return;
-        case PartialUpgradeChoice::Continue:
-            break;
-        case PartialUpgradeChoice::Cancel:
-            return;
-        }
-    }
-
-    PackageManager::instance().updatePackage(info.name, info.repository);
 }
 
 QString UpdatesWidget::formatSize(qint64 bytes)
@@ -492,9 +510,9 @@ QString UpdatesWidget::formatSize(qint64 bytes)
 
 void UpdatesWidget::showProgress(const QString& message)
 {
-    m_progressLabel->setText(message);
-    m_progressBar->setRange(0, 100);
-    m_progressBar->setValue(0);
+    // Indeterminate until the helper reports how far the operation is.
+    m_progress.start(message);
+    showProgressState(m_progressLabel, m_progressBar, m_progress.state());
     m_progressWidget->show();
     m_progressBar->show();
     m_progressLabel->show();
@@ -528,6 +546,7 @@ void UpdatesWidget::toggleLogViewer()
 
 void UpdatesWidget::onOperationStarted(const QString& message)
 {
+    m_failureExplanation->reset();
     showProgress(message);
     m_updateAllButton->setEnabled(false);
     m_checkButton->setEnabled(false);
@@ -549,31 +568,29 @@ void UpdatesWidget::onOperationStarted(const QString& message)
 
 void UpdatesWidget::onOperationOutput(const QString& output)
 {
+    m_failureExplanation->addOutput(output);
     appendPlainText(m_logViewer, output);
 
-    // Auto-scroll to bottom
-    auto cursor = m_logViewer->textCursor();
-    cursor.movePosition(QTextCursor::End);
-    m_logViewer->setTextCursor(cursor);
+    // AUR pipeline stages become the status text.
+    if (m_progress.onOutput(output))
+    {
+        showProgressState(m_progressLabel, m_progressBar, m_progress.state());
+    }
+}
 
-    // Try to parse progress information from output
-    // This is a simple implementation - could be enhanced
-    const QString trimmed = output.trimmed();
-    if (trimmed.startsWith(QLatin1String(">> ")) && !trimmed.startsWith(QLatin1String(">> Executing:")))
+void UpdatesWidget::onOperationProgress(const OperationProgress& progress)
+{
+    if (m_progress.onProgress(progress))
     {
-        // An AUR pipeline stage ("Building foo ... (1 of 2)").
-        m_progressLabel->setText(trimmed.mid(3));
-        m_progressBar->setRange(0, 0);
+        showProgressState(m_progressLabel, m_progressBar, m_progress.state());
     }
-    else if (output.contains("downloading", Qt::CaseInsensitive))
+}
+
+void UpdatesWidget::onOperationStatus(const QString& text, int percent)
+{
+    if (m_progress.onStatus(text, percent))
     {
-        m_progressLabel->setText("Downloading packages...");
-        m_progressBar->setRange(0, 0);  // Indeterminate
-    }
-    else if (output.contains("installing", Qt::CaseInsensitive))
-    {
-        m_progressLabel->setText("Installing packages...");
-        m_progressBar->setRange(0, 0);  // Indeterminate
+        showProgressState(m_progressLabel, m_progressBar, m_progress.state());
     }
 }
 
@@ -590,6 +607,10 @@ void UpdatesWidget::onOperationCompleted(bool success, const QString& message)
     if (!success && !m_logVisible)
     {
         toggleLogViewer();
+    }
+    if (!success)
+    {
+        m_failureExplanation->showFailure(message);
     }
 
     m_updateAllButton->setEnabled(!m_updates.isEmpty());

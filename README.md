@@ -8,6 +8,11 @@ A modern, native package manager for Arch Linux built with Qt6 and C++20. This i
 - **View Installed Packages**: Browse and manage installed packages
 - **Check for Updates**: View available updates for both official and AUR packages
 - **Package Management**: Install, uninstall, and update packages
+- **No partial upgrades**: installing a repository package with nothing pending is a plain `pacman -S --needed`. If updates are pending (the installed packages are older than the local package databases), Explorer says so ("Installing <pkg> requires updating the system first", with the number of updates and their download size) and offers **Update and Install**, which runs `pacman -Syu --needed -- <pkg>` as one transaction, or Cancel; installing the package alone would be a partial upgrade, which Arch does not support. **Update** on one repository package of the Updates page always updates the whole system (`pacman -Syu`): if other updates are pending, Explorer first says "Updating <pkg> requires updating the whole system" (with the number of updates and their download size) and offers **Update System** or Cancel. An AUR install whose dependencies include repository packages asks the same way before any PKGBUILD review ("Installing <pkg> needs <n> packages from the repositories, which requires updating the system first"); **Update and Install** runs `pacman -Syu --needed -- <dependencies>` as one transaction, marks only those dependencies as such (`pacman -D --asdeps`), then builds. **Update All** runs `pacman -Syu` before its AUR builds, so it does not ask
+- **Progress and logs**: repository operations show pacman's real progress; AUR operations show their steps (fetching, review, dependencies, building with makepkg, installing; "step i of n" for several packages), with the helper's progress during the installs and makepkg's current stage while it builds. The log under **Show Logs** shows the last 5000 lines of output; **Copy Log** and **Save Log...** give the whole log of the last operation
+- **Repository settings**: Turn on multilib, ALG's own repositories (`[alg-repo]` for ALG apps such as archer, explorer and calamares; `[alg-settings]` for the desktop defaults) and Chaotic-AUR from the Settings tab. The live ISO ships only Arch's `[core]` and `[extra]`, so installed systems get the ALG repositories only when you enable them here. Chaotic-AUR is set up the way [its documentation](https://aur.chaotic.cx/docs#setup) describes: its signing key is received from keyserver.ubuntu.com (pinned by fingerprint) and locally signed, `chaotic-keyring` and `chaotic-mirrorlist` are installed from Chaotic-AUR's CDN, and `[chaotic-aur]` is appended to `pacman.conf`; then Explorer offers the full `pacman -Syu`. The key is set up again every time, since a new pacman keyring (the live ISO makes one on every boot) lacks it; run **Setup Chaotic-AUR** again to repair it
+- **System checks at launch**: A strip above the tabs shows whether packages can be installed: the pacman keyring exists (or is still being prepared by `pacman-init.service`), no other package manager holds the database lock, the package lists have been downloaded and are recent (24 hours by default; set in Settings), and every enabled repository has a mirror. Each problem comes with a fix where Explorer has one: **Set Up Keys** (`pacman-key --init` and `--populate`), **Remove Stale Lock** (only when no pacman runs), **Update System** (the full `pacman -Syu`) or **Open Mirror Settings** (starts Archer). While a check fails, Install, Remove and Update are disabled with the reason as their tooltip; browsing and search keep working. Out-of-date package lists only warn. The strip hides itself once everything passes
+- **Plain-language errors**: When an operation fails, Explorer says why in a sentence above the log (signing keys missing or out of date, another package manager running, downloads failing, files in the way, missing dependencies, a full disk) and, where there is a safe fix, offers it. Signature errors from an outdated `archlinux-keyring` are fixed the way the Arch wiki recommends: `pacman -Sy archlinux-keyring && pacman -Su`, as one operation, after you confirm. Files in the way are only listed: Explorer never runs `--overwrite` for you
 - **Modern UI**: Clean, dark-themed interface with responsive design
 - **Privileged helper**: Repository installs, removals, upgrades and `pacman.conf` changes run in `explorer-helper`, a small root D-Bus service that asks polkit first; the app itself never runs as root
 - **AUR builds without an AUR helper**: Explorer fetches AUR packages with git, shows you each PKGBUILD to approve, builds them with makepkg as your user and installs the result through `explorer-helper`; no yay or paru needed
@@ -70,7 +75,7 @@ sudo cmake --install build
 | `/usr/share/dbus-1/system.d/org.arkalinuxgui.Explorer1.conf` | Lets only root own the helper's bus name |
 | `/usr/share/dbus-1/system-services/org.arkalinuxgui.Explorer1.service` | D-Bus activation of the helper |
 | `/usr/lib/systemd/system/explorer-helper.service` | systemd unit the activation uses |
-| `/usr/share/polkit-1/actions/org.arkalinuxgui.explorer.policy` | polkit actions `org.arkalinuxgui.explorer.manage-packages` (install, remove, upgrade; `auth_admin_keep`) and `org.arkalinuxgui.explorer.configure-repositories` (`pacman.conf` changes; `auth_admin`) |
+| `/usr/share/polkit-1/actions/org.arkalinuxgui.explorer.policy` | polkit actions `org.arkalinuxgui.explorer.manage-packages` (install, remove, upgrade, set up the pacman keyring, remove a stale lock; `auth_admin_keep`) and `org.arkalinuxgui.explorer.configure-repositories` (`pacman.conf` changes; `auth_admin`) |
 | `/usr/share/applications/explorer.desktop`, `/usr/share/pixmaps/explorer.png` | Menu entry and icon |
 
 Packagers: install with `DESTDIR` as usual. Use `/usr` as the prefix: the
@@ -92,7 +97,7 @@ reads its `.SRCINFO` (as data; nothing from the AUR runs yet), resolves the
 dependencies (installed, then the repositories, then the AUR by exact name)
 and shows every PKGBUILD, with the changes since the last fetch, for
 approval. Only then does it ask the helper to install the repository
-dependencies (`Install`, as dependencies), and builds each AUR package in
+dependencies (`Install`, as dependencies, with `--needed`), and builds each AUR package in
 dependency order with `makepkg` (without `-s`) and passes the built files
 to the helper as open file descriptors (`InstallBuilt`). Explorer does not
 use `pkexec` or `sudo` anywhere.
@@ -116,6 +121,7 @@ your session bus and point the app at it:
 
 ```bash
 EXPLORER_HELPER_PACMAN=/path/to/fake-pacman \
+EXPLORER_HELPER_PACMAN_KEY=/path/to/fake-pacman-key \
 EXPLORER_HELPER_PACMAN_CONF=/tmp/test-pacman.conf \
     ./build/src/daemon/explorer-helper --session-bus &
 EXPLORER_HELPER_BUS=session ./build/explorer
