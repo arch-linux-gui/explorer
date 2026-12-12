@@ -1344,8 +1344,9 @@ TEST_CASE("InstallRemovingConflicts removes exactly the confirmed conflicting pa
             = f.client->start("InstallRemovingConflicts", { names(legacy), names({ "drv-utils" }), true });
         REQUIRE_FALSE(f.client->waitFinished(fewer).success);
         REQUIRE(f.client->outputLines(fewer).join('\n').contains("now also drv-open"));
-        // Only the database refresh ran.
-        REQUIRE(f.pacmanCalls() == QList<QStringList> { { "-Sy", "--noconfirm" } });
+        // The refresh is followed by the upgrade alone: no install, and no
+        // partial upgrade left behind.
+        REQUIRE(f.pacmanCalls() == QList<QStringList> { { "-Sy", "--noconfirm" }, { "-Su", "--noconfirm" } });
     }
 
     SECTION("a package pacman cannot find runs nothing")

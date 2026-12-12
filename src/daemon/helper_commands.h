@@ -30,9 +30,13 @@ namespace HelperCommands
 [[nodiscard]] QStringList installFiles(const QStringList& files, bool asDeps);
 
 // -Sy --noconfirm: the first run of InstallRemovingConflicts with upgrade.
-// It only refreshes the sync databases; the -Su of the same operation
-// follows (or the operation fails), as in RefreshKeyring.
+// It only refreshes the sync databases; a -Su of the same operation always
+// follows: the install's, or finishUpgrade() when the install is refused.
 [[nodiscard]] QStringList syncDatabases();
+// -Su --noconfirm: when InstallRemovingConflicts refuses the install after its
+// -Sy, the upgrade of the installed packages still runs, so the refresh never
+// leaves the system partly upgraded.
+[[nodiscard]] QStringList finishUpgrade();
 // -S (or -Su with upgrade) --noconfirm --needed --ask=4 -- names: the
 // install of InstallRemovingConflicts, after the helper has checked that the
 // conflicts it accepts are exactly the confirmed ones (see ConflictCheck).

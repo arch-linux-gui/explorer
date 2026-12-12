@@ -202,8 +202,10 @@ generation) fails. Explorer handles it in three steps:
    4 is `ALPM_QUESTION_CONFLICT_PKG`, so only the conflict answer changes.
    The client's list is never passed to pacman: it can only make the check
    fail, never add a removal. A conflict that appears with the refreshed
-   databases stops the operation after the `-Sy` (the next preview then
-   shows it).
+   databases stops the install after the `-Sy`; the helper then runs
+   `pacman -Su --noconfirm` (`HelperCommands::finishUpgrade()`) so the
+   refresh never leaves a partial upgrade, and the operation still reports
+   the refusal (the next preview shows the new conflict).
 
 `Install` and `UpgradeAndInstall` are unchanged and still refuse
 conflicts; `PackageManager::installRepoPackages()` picks one of the three.

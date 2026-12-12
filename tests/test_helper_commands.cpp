@@ -17,6 +17,7 @@ TEST_CASE("HelperCommands builds pacman argv with -- before targets", "[helper_c
     REQUIRE(HelperCommands::installFiles({ "/s/package-1.pkg.tar" }, true)
             == QStringList { "-U", "--noconfirm", "--asdeps", "--", "/s/package-1.pkg.tar" });
     REQUIRE(HelperCommands::syncDatabases() == QStringList { "-Sy", "--noconfirm" });
+    REQUIRE(HelperCommands::finishUpgrade() == QStringList { "-Su", "--noconfirm" });
     // --ask=4: ALPM_QUESTION_CONFLICT_PKG only.
     REQUIRE(HelperCommands::installRemovingConflicts({ "a", "b" }, false)
             == QStringList { "-S", "--noconfirm", "--needed", "--ask=4", "--", "a", "b" });

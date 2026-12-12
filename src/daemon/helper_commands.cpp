@@ -77,6 +77,11 @@ QStringList syncDatabases()
     return { QStringLiteral("-Sy"), QStringLiteral("--noconfirm") };
 }
 
+QStringList finishUpgrade()
+{
+    return { QStringLiteral("-Su"), QStringLiteral("--noconfirm") };
+}
+
 QStringList installRemovingConflicts(const QStringList& names, bool upgrade)
 {
     return QStringList { upgrade ? QStringLiteral("-Su") : QStringLiteral("-S"),

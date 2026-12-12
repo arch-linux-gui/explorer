@@ -214,6 +214,10 @@ private:
     // InstallRemovingConflicts after the -Sy (if any): recomputes the
     // conflict removals on a worker thread, then runs the install or fails.
     void checkConflictsThenInstall(const QStringList& names, const QStringList& conflicts, bool upgrade);
+    // After InstallRemovingConflicts' -Sy, when the install is refused: runs
+    // -Su so the refresh never leaves a partial upgrade, then fails the
+    // operation with reason.
+    void finishUpgradeThenFail(const QString& reason);
     // The databases pacman uses: pacman.conf's repositories, RootDir and
     // DBPath (or the configured dbPath).
     [[nodiscard]] AlpmConfig alpmConfig() const;

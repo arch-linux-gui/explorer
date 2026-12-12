@@ -111,7 +111,10 @@ works out again, as root and from the package databases pacman is about to
 use, which installed packages that installation removes, and runs pacman
 (with `--ask=4`, which answers only pacman's "remove the conflicting
 package?" question with yes) only if they are exactly the ones you
-confirmed. Otherwise nothing is installed and Explorer says what changed.
+confirmed. Otherwise nothing is installed and Explorer says what changed;
+if pending updates were part of the request, the system upgrade still runs
+(`pacman -Su`), so the refreshed package lists never leave the system partly
+upgraded.
 
 ## Running
 

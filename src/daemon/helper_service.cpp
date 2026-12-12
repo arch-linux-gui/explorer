@@ -914,6 +914,11 @@ void HelperService::checkConflictsThenInstall(const QStringList& names, const QS
                 if (!check.ok)
                 {
                     spdlog::warn("InstallRemovingConflicts refused: {}", check.lines.join(' ').toStdString());
+                    if (upgrade)
+                    {
+                        finishUpgradeThenFail(check.lines.join(' '));
+                        return;
+                    }
                     finishOperation(false);
                     return;
                 }
@@ -921,6 +926,22 @@ void HelperService::checkConflictsThenInstall(const QStringList& names, const QS
             });
     watcher->setFuture(
         QtConcurrent::run([config, preview]() { return AlpmWrapper::previewInstallFor(config, preview); }));
+}
+
+void HelperService::finishUpgradeThenFail(const QString& reason)
+{
+    // The -Sy already ran: stopping here would leave sync databases newer
+    // than the installed packages, and the next -S of anything would be a
+    // partial upgrade. Upgrade what is installed, then report the refusal.
+    sendOutput(QStringLiteral("The requested packages are not installed. Finishing the system upgrade the package list "
+                              "refresh started, so the system is not left partly upgraded..."));
+    const QString refused = QStringLiteral("The installation was not started: %1 The system was upgraded.").arg(reason);
+    startProcess(
+        m_config.pacman,
+        HelperCommands::finishUpgrade(),
+        [this, refused]() { finishOperation(false, refused); },
+        QStringLiteral("The installation was not started, and the system upgrade that followed the package "
+                       "list refresh failed. Run Update System before installing anything else."));
 }
 
 AlpmConfig HelperService::alpmConfig() const
