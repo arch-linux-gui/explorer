@@ -27,6 +27,8 @@ add_library(core STATIC
     helper_dbus.h
     helper_operations.cpp
     helper_operations.h
+    launch_request.cpp
+    launch_request.h
     aur_helper.cpp
     aur_helper.h
     aur_rpc.cpp
@@ -59,6 +61,8 @@ add_library(core STATIC
     result_view.h
     safe_link.cpp
     safe_link.h
+    single_instance.cpp
+    single_instance.h
     srcinfo.cpp
     srcinfo.h
     system_checks.cpp
