@@ -75,13 +75,25 @@ public:
     // while it resolves dependencies: call it off the GUI thread.
     TransactionPreview previewInstall(const QStringList& targets);
     TransactionPreview previewRemove(const QStringList& targets, bool force);
+    // An install as the helper's Install (-S --needed), UpgradeAndInstall
+    // (-Syu --needed, against the current sync databases) or
+    // InstallRemovingConflicts (--ask=4) runs it: see InstallPreviewRequest.
+    TransactionPreview previewInstall(const InstallPreviewRequest& request);
+    // The same dry run on a libalpm handle of its own for `config`, opened
+    // and released within the call; shares nothing, so any thread may call
+    // it. explorer-helper recomputes the conflict removals with it, as root,
+    // right before running pacman.
+    [[nodiscard]] static TransactionPreview previewInstallFor(const AlpmConfig& config,
+                                                              const InstallPreviewRequest& request);
 
 private:
     AlpmWrapper();
 
     bool initializeLocked();
     void releaseLocked();
-    TransactionPreview previewLocked(const QStringList& targets, bool remove, bool force);
+    // alpm_initialize with the config's root, DBPath, cache dirs and sync
+    // databases (in order); nullptr on failure. The caller releases it.
+    static alpm_handle_t* openHandle(const AlpmConfig& config);
 
     alpm_handle_t* m_handle = nullptr;
     AlpmConfig m_config;

@@ -50,32 +50,46 @@ bool AlpmWrapper::initializeLocked()
         m_config = readSystemConfig();
     }
 
-    alpm_errno_t err;
-    m_handle = alpm_initialize(m_config.rootDir.toUtf8().constData(), m_config.dbPath.toUtf8().constData(), &err);
-
+    m_handle = openHandle(m_config);
     if (!m_handle)
     {
-        spdlog::error("Failed to initialize ALPM (root {}, dbpath {}): {}",
-                      m_config.rootDir.toStdString(),
-                      m_config.dbPath.toStdString(),
-                      alpm_strerror(err));
         return false;
     }
 
-    for (const auto& dir : std::as_const(m_config.cacheDirs))
+    m_syncDbs = alpm_get_syncdbs(m_handle);
+    m_initialized = true;
+
+    spdlog::info("ALPM initialized successfully");
+    return true;
+}
+
+alpm_handle_t* AlpmWrapper::openHandle(const AlpmConfig& config)
+{
+    alpm_errno_t err;
+    alpm_handle_t* handle
+        = alpm_initialize(config.rootDir.toUtf8().constData(), config.dbPath.toUtf8().constData(), &err);
+    if (!handle)
     {
-        if (alpm_option_add_cachedir(m_handle, dir.toUtf8().constData()) != 0)
+        spdlog::error("Failed to initialize ALPM (root {}, dbpath {}): {}",
+                      config.rootDir.toStdString(),
+                      config.dbPath.toStdString(),
+                      alpm_strerror(err));
+        return nullptr;
+    }
+
+    for (const auto& dir : std::as_const(config.cacheDirs))
+    {
+        if (alpm_option_add_cachedir(handle, dir.toUtf8().constData()) != 0)
         {
-            spdlog::warn("Failed to add cache dir {}: {}", dir.toStdString(), alpm_strerror(alpm_errno(m_handle)));
+            spdlog::warn("Failed to add cache dir {}: {}", dir.toStdString(), alpm_strerror(alpm_errno(handle)));
         }
     }
 
     // Register sync databases in pacman.conf order: the order decides which
     // repository wins when several carry the same package.
-    for (const auto& repo : std::as_const(m_config.repositories))
+    for (const auto& repo : std::as_const(config.repositories))
     {
-        alpm_db_t* db = alpm_register_syncdb(m_handle, repo.toUtf8().constData(), ALPM_SIG_USE_DEFAULT);
-        if (!db)
+        if (!alpm_register_syncdb(handle, repo.toUtf8().constData(), ALPM_SIG_USE_DEFAULT))
         {
             spdlog::warn("Failed to register sync db: {}", repo.toStdString());
         }
@@ -84,12 +98,7 @@ bool AlpmWrapper::initializeLocked()
             spdlog::info("Registered sync db: {}", repo.toStdString());
         }
     }
-
-    m_syncDbs = alpm_get_syncdbs(m_handle);
-    m_initialized = true;
-
-    spdlog::info("ALPM initialized successfully");
-    return true;
+    return handle;
 }
 
 void AlpmWrapper::release()

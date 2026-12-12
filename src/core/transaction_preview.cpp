@@ -1,6 +1,7 @@
 #include "transaction_preview.h"
 
 #include <QCoreApplication>
+#include <algorithm>
 #include <array>
 
 namespace
@@ -93,32 +94,49 @@ QString summary(const TransactionPreview& preview)
         break;
     }
 
-    const auto countPulledIn = [](const QVector<PreviewEntry>& entries)
-    {
-        int n = 0;
-        for (const auto& entry : entries)
-        {
-            n += entry.target ? 0 : 1;
-        }
-        return n;
-    };
+    const auto count = [](const QVector<PreviewEntry>& entries, const auto& predicate)
+    { return int(std::count_if(entries.begin(), entries.end(), predicate)); };
 
     QStringList parts;
     if (!preview.installs.isEmpty())
     {
-        QString part = counted(int(preview.installs.size()), "1 package to install", "%1 packages to install");
-        if (const int deps = countPulledIn(preview.installs); deps > 0)
+        QStringList pulledIn;
+        if (const int deps = count(preview.installs, [](const auto& e) { return !e.target && e.oldVersion.isEmpty(); });
+            deps > 0)
         {
-            part += QStringLiteral(" ") + counted(deps, "(1 dependency)", "(%1 dependencies)");
+            pulledIn.append(counted(deps, "1 dependency", "%1 dependencies"));
+        }
+        if (const int updates
+            = count(preview.installs, [](const auto& e) { return !e.target && !e.oldVersion.isEmpty(); });
+            updates > 0)
+        {
+            pulledIn.append(counted(updates, "1 update", "%1 updates"));
+        }
+        QString part = counted(int(preview.installs.size()), "1 package to install", "%1 packages to install");
+        if (!pulledIn.isEmpty())
+        {
+            part += QStringLiteral(" (") + pulledIn.join(QStringLiteral(", ")) + QLatin1Char(')');
         }
         parts.append(part);
     }
     if (!preview.removals.isEmpty())
     {
-        QString part = counted(int(preview.removals.size()), "1 package to remove", "%1 packages to remove");
-        if (const int deps = countPulledIn(preview.removals); deps > 0)
+        QStringList pulledIn;
+        if (const int unneeded
+            = count(preview.removals, [](const auto& e) { return !e.target && e.conflictsWith.isEmpty(); });
+            unneeded > 0)
         {
-            part += QStringLiteral(" ") + counted(deps, "(1 no longer needed)", "(%1 no longer needed)");
+            pulledIn.append(counted(unneeded, "1 no longer needed", "%1 no longer needed"));
+        }
+        if (const int conflicting = count(preview.removals, [](const auto& e) { return !e.conflictsWith.isEmpty(); });
+            conflicting > 0)
+        {
+            pulledIn.append(counted(conflicting, "1 in conflict", "%1 in conflict"));
+        }
+        QString part = counted(int(preview.removals.size()), "1 package to remove", "%1 packages to remove");
+        if (!pulledIn.isEmpty())
+        {
+            part += QStringLiteral(" (") + pulledIn.join(QStringLiteral(", ")) + QLatin1Char(')');
         }
         parts.append(part);
     }
@@ -138,3 +156,55 @@ QString summary(const TransactionPreview& preview)
 }
 
 }  // namespace TransactionPreviewText
+
+namespace ConflictRemovals
+{
+
+QStringList normalized(QStringList names)
+{
+    names.sort();
+    names.removeDuplicates();
+    return names;
+}
+
+QString mismatch(const QStringList& confirmed, const QStringList& recomputed)
+{
+    const QStringList expected = normalized(confirmed);
+    const QStringList actual = normalized(recomputed);
+    if (expected == actual)
+    {
+        return { };
+    }
+
+    QStringList added;
+    for (const QString& name : actual)
+    {
+        if (!expected.contains(name))
+        {
+            added.append(name);
+        }
+    }
+    QStringList dropped;
+    for (const QString& name : expected)
+    {
+        if (!actual.contains(name))
+        {
+            dropped.append(name);
+        }
+    }
+
+    QStringList details;
+    if (!added.isEmpty())
+    {
+        details.append(tr("now also %1").arg(added.join(QStringLiteral(", "))));
+    }
+    if (!dropped.isEmpty())
+    {
+        details.append(tr("no longer %1").arg(dropped.join(QStringLiteral(", "))));
+    }
+    return tr("The packages that would be removed because of conflicts are not the ones you confirmed (%1). Nothing "
+              "was changed; review the installation again.")
+        .arg(details.join(QStringLiteral("; ")));
+}
+
+}  // namespace ConflictRemovals
