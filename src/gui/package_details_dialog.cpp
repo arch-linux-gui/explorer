@@ -537,7 +537,7 @@ void PackageDetailsDialog::previewInstall()
 {
     auto* preview = new TransactionPreviewDialog(TransactionPreviewDialog::Operation::Install, { m_info.name }, this);
     preview->setAttribute(Qt::WA_DeleteOnClose);
-    connect(preview, &QDialog::accepted, this, &PackageDetailsDialog::startInstall);
+    connect(preview, &QDialog::accepted, this, [this, preview]() { startInstall(preview->conflictRemovals()); });
     connect(preview,
             &QDialog::rejected,
             this,
@@ -549,7 +549,7 @@ void PackageDetailsDialog::previewInstall()
     preview->open();
 }
 
-void PackageDetailsDialog::startInstall()
+void PackageDetailsDialog::startInstall(const QStringList& conflictRemovals)
 {
     spdlog::info("{}", (QString("Installing package: %1").arg(m_info.name)).toStdString());
 
@@ -558,6 +558,12 @@ void PackageDetailsDialog::startInstall()
     m_launchButton->setEnabled(false);
     m_closeButton->setEnabled(false);
 
+    if (!conflictRemovals.isEmpty())
+    {
+        // One transaction that removes the confirmed conflicting packages.
+        PackageManager::instance().installRepoPackages({ m_info.name }, false, conflictRemovals);
+        return;
+    }
     PackageManager::instance().installPackage(m_info.name, m_info.repository);
 }
 

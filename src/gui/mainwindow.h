@@ -7,7 +7,10 @@
 #include <QTabWidget>
 #include <memory>
 
+#include "../core/launch_request.h"
+
 class HomeWidget;
+class InstallRequestDialog;
 class SearchWidget;
 class InstalledWidget;
 class UpdatesWidget;
@@ -35,6 +38,11 @@ public:
     explicit MainWindow(QWidget* parent = nullptr);
     ~MainWindow() override;
 
+    // A request from the command line (explorer --settings, --install ...),
+    // this process's own or forwarded by a second explorer: raises the
+    // window, then selects Settings or opens the install request.
+    void handleLaunchRequest(const LaunchRequest& request);
+
 private:
     void setupUi();
     void createMenuBar();
@@ -43,6 +51,11 @@ private:
     void setupAurBackend();
     void showPkgbuildReview(const AurReview& review);
     void showUpgradeConfirmation(const AurUpgradeConfirmation& confirmation);
+    // activationToken: the launching app's XDG activation token, if any.
+    void raiseWindow(const QString& activationToken);
+    void openInstallRequest(const QStringList& packages);
+    // A non-blocking information box on top of the window.
+    void showInformation(const QString& title, const QString& text);
 
     std::unique_ptr<QTabWidget> m_tabWidget;
 
@@ -58,6 +71,7 @@ private:
     QPointer<AurPipelineBackend> m_aurBackend;
     QPointer<PkgbuildReviewDialog> m_reviewDialog;
     QPointer<QMessageBox> m_upgradeConfirmation;
+    QPointer<InstallRequestDialog> m_installRequest;
 };
 
 #endif  // MAINWINDOW_H

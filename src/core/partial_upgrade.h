@@ -48,6 +48,11 @@ struct RepoInstallPlan
 [[nodiscard]] RepoInstallPlan
 planRepoInstall(const QString& targetName, const QString& targetRepository, const QVector<UpdateInfo>& pendingUpdates);
 
+// The same for several repository packages installed in one transaction
+// (an install request: explorer --install). The targets themselves don't
+// count as pending updates.
+[[nodiscard]] RepoInstallPlan planRepoInstall(const QStringList& targets, const QVector<UpdateInfo>& pendingUpdates);
+
 // What "Update" on one package of the Updates page does. A repository
 // package is never updated on its own (pacman -S against databases newer
 // than the rest of the system): pacman -Syu updates it with everything else.

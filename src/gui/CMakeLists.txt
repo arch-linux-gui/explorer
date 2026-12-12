@@ -12,6 +12,8 @@ add_library(gui STATIC
     system_check_settings.h
     system_check_strip.cpp
     system_check_strip.h
+    install_request_dialog.cpp
+    install_request_dialog.h
     installed_widget.cpp
     installed_widget.h
     updates_widget.cpp

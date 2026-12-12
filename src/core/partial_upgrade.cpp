@@ -73,6 +73,18 @@ planRepoInstall(const QString& targetName, const QString& targetRepository, cons
     return plan;
 }
 
+RepoInstallPlan planRepoInstall(const QStringList& targets, const QVector<UpdateInfo>& pendingUpdates)
+{
+    RepoInstallPlan plan;
+    if (targets.isEmpty())
+    {
+        return plan;
+    }
+    std::tie(plan.pendingUpdates, plan.downloadSize) = repoUpdatesExcept(targets, pendingUpdates);
+    plan.upgradeFirst = !plan.pendingUpdates.isEmpty();
+    return plan;
+}
+
 SingleUpdatePlan planSingleUpdate(const UpdateInfo& target, const QVector<UpdateInfo>& pendingUpdates)
 {
     SingleUpdatePlan plan;
