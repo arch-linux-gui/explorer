@@ -44,11 +44,26 @@ void freeList(alpm_list_t* list, alpm_list_fn_free freeItem)
     alpm_list_free(list);
 }
 
+// What the question callback answers and records.
+struct QuestionContext
+{
+    QStringList* notes = nullptr;
+    // pacman --ask=4 (InstallRemovingConflicts): remove conflicting packages.
+    bool removeConflicts = false;
+    // Installed package removed for a conflict -> the package it conflicts with.
+    QHash<QString, QString> conflicts;
+};
+
 // Answers libalpm's questions the way `pacman --noconfirm` (what
 // explorer-helper runs) does, and records the ones worth telling the user.
+// With removeConflicts, the conflict question is answered yes, as
+// `pacman --noconfirm --ask=4` does: pacman answers every question as
+// --noconfirm would, then inverts the answers whose ALPM_QUESTION_* bit is
+// set in --ask (4 = ALPM_QUESTION_CONFLICT_PKG), so only that one changes.
 void answerLikeNoconfirm(void* ctx, alpm_question_t* question)
 {
-    auto* notes = static_cast<QStringList*>(ctx);
+    auto* context = static_cast<QuestionContext*>(ctx);
+    QStringList* notes = context->notes;
     switch (question->type)
     {
     case ALPM_QUESTION_SELECT_PROVIDER:
@@ -70,8 +85,18 @@ void answerLikeNoconfirm(void* ctx, alpm_question_t* question)
         break;
     }
     case ALPM_QUESTION_CONFLICT_PKG:
-        // noyes(): not resolved by removing the installed package.
-        question->conflict.remove = 0;
+        // noyes(): not resolved by removing the installed package, unless
+        // --ask=4 inverts that.
+        question->conflict.remove = context->removeConflicts ? 1 : 0;
+        if (context->removeConflicts)
+        {
+            // package1 is the one to install, package2 the installed one.
+            const QString installed = pkgName(question->conflict.conflict->package2);
+            if (!context->conflicts.contains(installed))
+            {
+                context->conflicts.insert(installed, pkgName(question->conflict.conflict->package1));
+            }
+        }
         break;
     case ALPM_QUESTION_REMOVE_PKGS:
         // noyes(): don't drop targets with unresolvable dependencies.
@@ -97,10 +122,10 @@ void answerLikeNoconfirm(void* ctx, alpm_question_t* question)
 class PreviewTransaction
 {
 public:
-    PreviewTransaction(alpm_handle_t* handle, QStringList* notes)
+    PreviewTransaction(alpm_handle_t* handle, QuestionContext* context)
         : m_handle(handle)
     {
-        alpm_option_set_questioncb(m_handle, answerLikeNoconfirm, notes);
+        alpm_option_set_questioncb(m_handle, answerLikeNoconfirm, context);
     }
 
     ~PreviewTransaction()
@@ -168,7 +193,7 @@ private:
     alpm_errno_t m_error = ALPM_ERR_OK;
 };
 
-QStringList describePrepareFailure(alpm_errno_t error, const PrepareData& data, bool remove)
+QStringList describePrepareFailure(alpm_errno_t error, const PrepareData& data, bool remove, bool removeConflicts)
 {
     QStringList messages;
     switch (error)
@@ -194,8 +219,10 @@ QStringList describePrepareFailure(alpm_errno_t error, const PrepareData& data, 
             }
             else if (miss->causingpkg)
             {
-                messages.append(
-                    tr("Installing %1 would remove %2, which %3 needs.").arg(fromUtf8(miss->causingpkg), dep, target));
+                // causingpkg: the installed package that satisfied it and is
+                // removed or replaced (e.g. a conflicting driver package).
+                messages.append(tr("%1 needs %2, which nothing would provide once %3 is removed or replaced.")
+                                    .arg(target, dep, fromUtf8(miss->causingpkg)));
             }
             else
             {
@@ -224,8 +251,12 @@ QStringList describePrepareFailure(alpm_errno_t error, const PrepareData& data, 
             QString message = reason == first || reason == second
                 ? tr("%1 and %2 are in conflict.").arg(first, second)
                 : tr("%1 and %2 are in conflict (%3).").arg(first, second, reason);
+            // With removeConflicts, installed packages in conflict are
+            // removed: what is left are two packages to install.
             messages.append(message + QLatin1Char(' ')
-                            + tr("Explorer does not remove a conflicting package for you; uninstall it first."));
+                            + (removeConflicts ? tr("They cannot be installed together.")
+                                               : tr("Explorer does not remove a conflicting package for you; "
+                                                    "uninstall it first.")));
         }
         break;
     case ALPM_ERR_PKG_INVALID_ARCH:
@@ -277,29 +308,76 @@ PreviewEntry removeEntry(alpm_pkg_t* pkg)
     return entry;
 }
 
+// What to preview: a removal (pacman -Rs/-Rdd) or an install.
+struct PreviewSpec
+{
+    QStringList targets;
+    bool remove = false;
+    bool force = false;
+    InstallPreviewRequest install;
+};
+
+TransactionPreview previewOnHandle(alpm_handle_t* handle, alpm_list_t* syncDbs, const PreviewSpec& spec);
+
 }  // namespace
 
 TransactionPreview AlpmWrapper::previewInstall(const QStringList& targets)
 {
+    InstallPreviewRequest request;
+    request.targets = targets;
+    return previewInstall(request);
+}
+
+TransactionPreview AlpmWrapper::previewInstall(const InstallPreviewRequest& request)
+{
     std::lock_guard<std::mutex> lock(m_mutex);
-    return previewLocked(targets, false, false);
+    if (!m_initialized || !m_handle)
+    {
+        TransactionPreview preview;
+        preview.errors.append(tr("The package databases are not open."));
+        return preview;
+    }
+    return previewOnHandle(m_handle, m_syncDbs, PreviewSpec { request.targets, false, false, request });
 }
 
 TransactionPreview AlpmWrapper::previewRemove(const QStringList& targets, bool force)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    return previewLocked(targets, true, force);
-}
-
-TransactionPreview AlpmWrapper::previewLocked(const QStringList& targets, bool remove, bool force)
-{
-    TransactionPreview preview;
-
     if (!m_initialized || !m_handle)
     {
+        TransactionPreview preview;
         preview.errors.append(tr("The package databases are not open."));
         return preview;
     }
+    return previewOnHandle(m_handle, m_syncDbs, PreviewSpec { targets, true, force, { } });
+}
+
+TransactionPreview AlpmWrapper::previewInstallFor(const AlpmConfig& config, const InstallPreviewRequest& request)
+{
+    // A handle of its own: nothing is shared with the singleton, or with
+    // another call on another thread.
+    std::unique_ptr<alpm_handle_t, decltype(&alpm_release)> handle(openHandle(config), &alpm_release);
+    if (!handle)
+    {
+        TransactionPreview preview;
+        preview.errors.append(tr("The package databases are not open."));
+        return preview;
+    }
+    return previewOnHandle(
+        handle.get(), alpm_get_syncdbs(handle.get()), PreviewSpec { request.targets, false, false, request });
+}
+
+namespace
+{
+
+TransactionPreview previewOnHandle(alpm_handle_t* handle, alpm_list_t* syncDbs, const PreviewSpec& spec)
+{
+    TransactionPreview preview;
+    const QStringList& targets = spec.targets;
+    const bool remove = spec.remove;
+    const bool force = spec.force;
+    const InstallPreviewRequest& install = spec.install;
+
     if (targets.isEmpty())
     {
         preview.outcome = TransactionPreview::Outcome::WillFail;
@@ -307,21 +385,29 @@ TransactionPreview AlpmWrapper::previewLocked(const QStringList& targets, bool r
         return preview;
     }
 
-    alpm_db_t* localDb = alpm_get_localdb(m_handle);
+    alpm_db_t* localDb = alpm_get_localdb(handle);
 
     // The flags explorer-helper's pacman command line maps to: -Rs is
-    // RECURSE; -Rdd is -d twice, i.e. NODEPVERSION then NODEPS.
+    // RECURSE; -Rdd is -d twice, i.e. NODEPVERSION then NODEPS; --needed is
+    // NEEDED (alpm_add_pkg then skips up-to-date targets).
     int flags = ALPM_TRANS_FLAG_NOLOCK;
     if (remove)
     {
         flags |= force ? (ALPM_TRANS_FLAG_NODEPVERSION | ALPM_TRANS_FLAG_NODEPS) : ALPM_TRANS_FLAG_RECURSE;
     }
+    else if (install.needed)
+    {
+        flags |= ALPM_TRANS_FLAG_NEEDED;
+    }
 
-    PreviewTransaction transaction(m_handle, &preview.notes);
+    QuestionContext questions;
+    questions.notes = &preview.notes;
+    questions.removeConflicts = !remove && install.removeConflicts;
+    PreviewTransaction transaction(handle, &questions);
     if (!transaction.init(flags))
     {
         preview.errors.append(
-            tr("Could not start a preview transaction: %1").arg(fromUtf8(alpm_strerror(alpm_errno(m_handle)))));
+            tr("Could not start a preview transaction: %1").arg(fromUtf8(alpm_strerror(alpm_errno(handle)))));
         return preview;
     }
 
@@ -342,22 +428,37 @@ TransactionPreview AlpmWrapper::previewLocked(const QStringList& targets, bool r
         else
         {
             // As `pacman -S name`: by name in repository order, then by provides.
-            pkg = alpm_find_dbs_satisfier(m_handle, m_syncDbs, name.constData());
+            pkg = alpm_find_dbs_satisfier(handle, syncDbs, name.constData());
             if (!pkg)
             {
                 preview.errors.append(tr("%1 was not found in the enabled repositories.").arg(target));
                 continue;
             }
+            alpm_pkg_t* local = localDb ? alpm_db_get_pkg(localDb, alpm_pkg_get_name(pkg)) : nullptr;
+            if (install.needed && local && alpm_pkg_vercmp(alpm_pkg_get_version(pkg), alpm_pkg_get_version(local)) == 0)
+            {
+                // alpm_add_pkg would skip it too ("is up to date -- skipping").
+                preview.skipped.append(pkgName(pkg));
+                continue;
+            }
         }
 
-        const int added = remove ? alpm_remove_pkg(m_handle, pkg) : alpm_add_pkg(m_handle, pkg);
-        if (added != 0 && alpm_errno(m_handle) != ALPM_ERR_TRANS_DUP_TARGET)
+        const int added = remove ? alpm_remove_pkg(handle, pkg) : alpm_add_pkg(handle, pkg);
+        if (added != 0 && alpm_errno(handle) != ALPM_ERR_TRANS_DUP_TARGET)
         {
             preview.errors.append(
-                tr("Cannot add %1 to the transaction: %2").arg(target, fromUtf8(alpm_strerror(alpm_errno(m_handle)))));
+                tr("Cannot add %1 to the transaction: %2").arg(target, fromUtf8(alpm_strerror(alpm_errno(handle)))));
             continue;
         }
         requested.insert(pkgName(pkg));
+    }
+
+    // pacman -Su adds the system's updates after the targets (a target that
+    // is also an update stays a target).
+    if (preview.errors.isEmpty() && !remove && install.upgradeSystem && alpm_sync_sysupgrade(handle, 0) != 0)
+    {
+        preview.errors.append(
+            tr("Cannot add the system's updates: %1").arg(fromUtf8(alpm_strerror(alpm_errno(handle)))));
     }
 
     if (!preview.errors.isEmpty())
@@ -367,16 +468,16 @@ TransactionPreview AlpmWrapper::previewLocked(const QStringList& targets, bool r
     }
 
     PrepareData data;
-    if (alpm_trans_prepare(m_handle, data.out()) != 0)
+    if (alpm_trans_prepare(handle, data.out()) != 0)
     {
-        const alpm_errno_t error = alpm_errno(m_handle);
+        const alpm_errno_t error = alpm_errno(handle);
         data.setError(error);
         preview.outcome = TransactionPreview::Outcome::WillFail;
-        preview.errors = describePrepareFailure(error, data, remove);
+        preview.errors = describePrepareFailure(error, data, remove, questions.removeConflicts);
         return preview;
     }
 
-    for (alpm_list_t* i = alpm_trans_get_add(m_handle); i; i = i->next)
+    for (alpm_list_t* i = alpm_trans_get_add(handle); i; i = i->next)
     {
         PreviewEntry entry = installEntry(static_cast<alpm_pkg_t*>(i->data), localDb);
         entry.target = requested.contains(entry.name);
@@ -395,13 +496,19 @@ TransactionPreview AlpmWrapper::previewLocked(const QStringList& targets, bool r
         preview.installs.append(std::move(entry));
     }
 
-    for (alpm_list_t* i = alpm_trans_get_remove(m_handle); i; i = i->next)
+    for (alpm_list_t* i = alpm_trans_get_remove(handle); i; i = i->next)
     {
         PreviewEntry entry = removeEntry(static_cast<alpm_pkg_t*>(i->data));
         entry.target = remove && requested.contains(entry.name);
+        entry.conflictsWith = questions.conflicts.value(entry.name);
+        if (!entry.conflictsWith.isEmpty())
+        {
+            preview.conflictRemovals.append(entry.name);
+        }
         preview.totalInstalledSizeDelta += entry.installedSizeDelta;
         preview.removals.append(std::move(entry));
     }
+    preview.conflictRemovals = ConflictRemovals::normalized(preview.conflictRemovals);
 
     if (remove && force)
     {
@@ -411,7 +518,7 @@ TransactionPreview AlpmWrapper::previewLocked(const QStringList& targets, bool r
         {
             removed.insert(entry.name);
         }
-        for (alpm_list_t* i = alpm_trans_get_remove(m_handle); i; i = i->next)
+        for (alpm_list_t* i = alpm_trans_get_remove(handle); i; i = i->next)
         {
             auto* pkg = static_cast<alpm_pkg_t*>(i->data);
             alpm_list_t* requiredBy = alpm_pkg_compute_requiredby(pkg);
@@ -436,3 +543,5 @@ TransactionPreview AlpmWrapper::previewLocked(const QStringList& targets, bool r
     preview.outcome = TransactionPreview::Outcome::Ready;
     return preview;
 }
+
+}  // namespace

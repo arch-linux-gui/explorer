@@ -219,7 +219,7 @@ TEST_CASE("previewInstall resolves what pacman -S would install", "[transaction_
 
     SECTION("no targets")
     {
-        REQUIRE(alpm.previewInstall({ }).outcome == Outcome::WillFail);
+        REQUIRE(alpm.previewInstall(QStringList { }).outcome == Outcome::WillFail);
     }
 
     SECTION("the handle is usable afterwards and no lock is taken")
@@ -327,4 +327,143 @@ TEST_CASE("previews are unavailable before initialize", "[transaction_preview]")
     REQUIRE(preview.outcome == Outcome::Unavailable);
     REQUIRE_FALSE(preview.errors.isEmpty());
     REQUIRE(AlpmWrapper::instance().previewRemove({ "glibc" }, false).outcome == Outcome::Unavailable);
+}
+
+namespace
+{
+
+InstallPreviewRequest installRequest(const QStringList& targets, bool removeConflicts, bool upgradeSystem = false)
+{
+    InstallPreviewRequest request;
+    request.targets = targets;
+    request.needed = true;
+    request.removeConflicts = removeConflicts;
+    request.upgradeSystem = upgradeSystem;
+    return request;
+}
+
+}  // namespace
+
+// The NVIDIA case: installed nvidia-open/nvidia-utils/nvidia-settings, the
+// legacy 580xx packages wanted instead (they conflict with them and provide
+// the old names).
+TEST_CASE("previewInstall with removeConflicts lists what pacman --ask=4 removes", "[transaction_preview]")
+{
+    FakeAlpmRoot root;
+    root.addLocal(FakePackage("drv-open", "620-1", { "DRV-MODULE" }).dependsOn({ "drv-utils=620" }));
+    root.addLocal(FakePackage("drv-utils", "620-1"));
+    root.addLocal(FakePackage("drv-settings", "620-1").dependsOn({ "drv-utils" }));
+    root.addLocal(FakePackage("drv-prime", "1-1").dependsOn({ "drv-utils" }));
+    root.addLocal(FakePackage("headers", "6.1-1"));
+    root.addLocal(FakePackage("editor", "1.0-1"));
+    root.addSyncDb("core", { FakePackage("headers", "6.1-1"), FakePackage("editor", "1.1-1") });
+    root.addSyncDb("chaotic-aur",
+                   { FakePackage("drv-580-dkms", "580-1", { "DRV-MODULE" })
+                         .dependsOn({ "drv-580-utils=580" })
+                         .conflictsWith({ "DRV-MODULE" }),
+                     FakePackage("drv-580-utils", "580-1", { "drv-utils" }).conflictsWith({ "drv-utils" }),
+                     FakePackage("drv-580-settings", "580-1", { "drv-settings" })
+                         .dependsOn({ "drv-utils" })
+                         .conflictsWith({ "drv-settings" }),
+                     FakePackage("one", "1-1").conflictsWith({ "two" }),
+                     FakePackage("two", "1-1") });
+
+    AlpmSession session(root.config());
+    REQUIRE(session.ok);
+    auto& alpm = AlpmWrapper::instance();
+    const QStringList legacy { "drv-580-dkms", "drv-580-utils", "drv-580-settings", "headers" };
+
+    SECTION("without removeConflicts the conflict fails, as with --noconfirm")
+    {
+        const TransactionPreview preview = alpm.previewInstall(installRequest(legacy, false));
+        REQUIRE(preview.outcome == Outcome::WillFail);
+        REQUIRE(anyContains(preview.errors, "uninstall it first"));
+        REQUIRE(preview.conflictRemovals.isEmpty());
+    }
+
+    SECTION("with removeConflicts the installed packages are removed in the same transaction")
+    {
+        const TransactionPreview preview = alpm.previewInstall(installRequest(legacy, true));
+        INFO(preview.errors.join('\n').toStdString());
+        REQUIRE(preview.outcome == Outcome::Ready);
+        REQUIRE(preview.conflictRemovals == QStringList { "drv-open", "drv-settings", "drv-utils" });
+        REQUIRE(find(preview.removals, "drv-utils")->conflictsWith == "drv-580-utils");
+        REQUIRE(find(preview.removals, "drv-open")->conflictsWith == "drv-580-dkms");
+        REQUIRE(find(preview.removals, "drv-settings")->conflictsWith == "drv-580-settings");
+        // drv-prime needs drv-utils, which drv-580-utils provides: it stays.
+        REQUIRE_FALSE(find(preview.removals, "drv-prime"));
+        REQUIRE(preview.installs.size() == 3);
+        // --needed: the up-to-date target is left alone.
+        REQUIRE(preview.skipped == QStringList { "headers" });
+        REQUIRE_FALSE(find(preview.installs, "headers"));
+        REQUIRE(TransactionPreviewText::summary(preview).startsWith(
+            "3 packages to install, 3 packages to remove (3 in conflict)."));
+        // Nothing was changed.
+        REQUIRE(alpm.isPackageInstalled("drv-utils"));
+        REQUIRE_FALSE(root.hasLockFile());
+    }
+
+    SECTION("a removal that breaks a versioned dependency fails with the reason")
+    {
+        // drv-open stays wanted (not replaced) but needs drv-utils=620.
+        const TransactionPreview preview
+            = alpm.previewInstall(installRequest({ "drv-580-utils", "drv-580-settings" }, true));
+        REQUIRE(preview.outcome == Outcome::WillFail);
+        REQUIRE(
+            anyContains(preview.errors, "drv-open needs drv-utils=620, which nothing would provide once drv-utils"));
+    }
+
+    SECTION("two targets in conflict cannot be installed together")
+    {
+        const TransactionPreview preview = alpm.previewInstall(installRequest({ "one", "two" }, true));
+        REQUIRE(preview.outcome == Outcome::WillFail);
+        REQUIRE(anyContains(preview.errors, "cannot be installed together"));
+    }
+
+    SECTION("upgradeSystem adds the pending updates, like pacman -Su")
+    {
+        const TransactionPreview preview = alpm.previewInstall(installRequest(legacy, true, true));
+        REQUIRE(preview.outcome == Outcome::Ready);
+        const PreviewEntry* editor = find(preview.installs, "editor");
+        REQUIRE(editor);
+        REQUIRE_FALSE(editor->target);
+        REQUIRE(editor->action == PreviewAction::Upgrade);
+        REQUIRE(preview.conflictRemovals == QStringList { "drv-open", "drv-settings", "drv-utils" });
+        REQUIRE(TransactionPreviewText::summary(preview).startsWith("4 packages to install (1 update)"));
+    }
+
+    SECTION("only up-to-date targets: nothing to do")
+    {
+        const TransactionPreview preview = alpm.previewInstall(installRequest({ "headers" }, true));
+        REQUIRE(preview.outcome == Outcome::Ready);
+        REQUIRE(preview.installs.isEmpty());
+        REQUIRE(preview.skipped == QStringList { "headers" });
+        REQUIRE(TransactionPreviewText::summary(preview) == "Nothing to do.");
+    }
+
+    SECTION("previewInstallFor computes the same on a handle of its own")
+    {
+        const TransactionPreview own = AlpmWrapper::previewInstallFor(root.config(), installRequest(legacy, true));
+        REQUIRE(own.outcome == Outcome::Ready);
+        REQUIRE(own.conflictRemovals == alpm.previewInstall(installRequest(legacy, true)).conflictRemovals);
+
+        AlpmConfig missing = root.config();
+        missing.dbPath = missing.rootDir + "no-such-db/";
+        REQUIRE(AlpmWrapper::previewInstallFor(missing, installRequest(legacy, true)).outcome == Outcome::Unavailable);
+    }
+}
+
+TEST_CASE("ConflictRemovals compares the confirmed set with the recomputed one", "[transaction_preview]")
+{
+    using namespace ConflictRemovals;
+    REQUIRE(normalized({ "b", "a", "b" }) == QStringList { "a", "b" });
+    REQUIRE(mismatch({ "nvidia-utils", "nvidia-open" }, { "nvidia-open", "nvidia-utils", "nvidia-open" }).isEmpty());
+    REQUIRE(mismatch({ }, { }).isEmpty());
+
+    const QString added = mismatch({ "nvidia-utils" }, { "nvidia-utils", "lib32-nvidia-utils" });
+    REQUIRE(added.contains("now also lib32-nvidia-utils"));
+    REQUIRE(added.contains("Nothing was changed"));
+    const QString dropped = mismatch({ "nvidia-utils", "nvidia-open" }, { "nvidia-utils" });
+    REQUIRE(dropped.contains("no longer nvidia-open"));
+    REQUIRE_FALSE(mismatch({ "a" }, { }).isEmpty());
 }

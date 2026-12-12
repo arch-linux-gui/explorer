@@ -4,6 +4,7 @@
 #include "../core/package_manager.h"
 #include "../utils/logging.h"
 #include "home_widget.h"
+#include "install_request_dialog.h"
 #include "installed_widget.h"
 #include "partial_upgrade_prompt.h"
 #include "pkgbuild_review_dialog.h"
@@ -45,6 +46,85 @@ MainWindow::~MainWindow()
 {
     AlpmWrapper::instance().release();
     spdlog::info("MainWindow destroyed");
+}
+
+void MainWindow::handleLaunchRequest(const LaunchRequest& request)
+{
+    raiseWindow(request.activationToken);
+    switch (request.action)
+    {
+    case LaunchRequest::Action::Show:
+        break;
+    case LaunchRequest::Action::OpenSettings:
+        m_tabWidget->setCurrentWidget(m_settingsWidget);
+        break;
+    case LaunchRequest::Action::Install:
+        openInstallRequest(request.packages);
+        break;
+    }
+}
+
+void MainWindow::raiseWindow(const QString& activationToken)
+{
+    // On Wayland a window may only take the focus with a token from the app
+    // that asked (Qt's xdg-activation support reads and clears the variable
+    // when the window activates). Without one the compositor may only mark
+    // the window as wanting attention.
+    if (LaunchRequests::isValidActivationToken(activationToken))
+    {
+        qputenv("XDG_ACTIVATION_TOKEN", activationToken.toUtf8());
+    }
+    if (isMinimized())
+    {
+        showNormal();
+    }
+    show();
+    raise();
+    activateWindow();
+}
+
+void MainWindow::openInstallRequest(const QStringList& packages)
+{
+    if (m_installRequest && m_installRequest->isBusy())
+    {
+        m_installRequest->raise();
+        showInformation(tr("Install Packages"),
+                        tr("Explorer is still working on the previous installation. Try again once it has "
+                           "finished.\n\nNot started: %1")
+                            .arg(packages.join(QStringLiteral(", "))));
+        return;
+    }
+    if (PackageManager::instance().isOperationRunning())
+    {
+        showInformation(tr("Install Packages"),
+                        tr("Another operation is running. Try again once it has finished.\n\nNot started: %1")
+                            .arg(packages.join(QStringLiteral(", "))));
+        return;
+    }
+    if (m_installRequest)
+    {
+        m_installRequest->close();
+    }
+
+    m_tabWidget->setCurrentWidget(m_homeWidget);
+    // On top of whatever dialog is open, like the AUR prompts.
+    QWidget* parent = QApplication::activeModalWidget();
+    auto* dialog = new InstallRequestDialog(packages, parent ? parent : this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    m_installRequest = dialog;
+    connect(dialog,
+            &InstallRequestDialog::settingsRequested,
+            this,
+            [this]() { m_tabWidget->setCurrentWidget(m_settingsWidget); });
+    dialog->open();
+}
+
+void MainWindow::showInformation(const QString& title, const QString& text)
+{
+    auto* box = new QMessageBox(QMessageBox::Information, title, text, QMessageBox::Ok, this);
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->setTextFormat(Qt::PlainText);
+    box->open();
 }
 
 void MainWindow::setupUi()

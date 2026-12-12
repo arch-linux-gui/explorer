@@ -171,3 +171,19 @@ TEST_CASE("PartialUpgrade: Update All has just upgraded the system, so its AUR d
     CHECK(PartialUpgrade::planAurDependencies({ "cmake" }, sampleUpdates(), true)
           == PartialUpgrade::RepoInstallPlan { });
 }
+
+TEST_CASE("PartialUpgrade: several targets of an install request", "[partial_upgrade]")
+{
+    const auto plan = PartialUpgrade::planRepoInstall(QStringList { "nvidia-580xx-dkms", "firefox" }, sampleUpdates());
+    CHECK(plan.upgradeFirst);
+    CHECK(plan.pendingUpdates == QStringList { "glibc", "mesa" });
+
+    // Only the targets themselves are pending: a plain install updates them.
+    CHECK_FALSE(PartialUpgrade::planRepoInstall(QStringList { "firefox", "mesa" },
+                                                { UpdateInfo("firefox", "1", "2", "extra"),
+                                                  UpdateInfo("mesa", "1", "2", "extra"),
+                                                  UpdateInfo("yay-bin", "1", "2", "AUR") })
+                    .upgradeFirst);
+    CHECK(PartialUpgrade::planRepoInstall(QStringList { "vim" }, { }) == PartialUpgrade::RepoInstallPlan { });
+    CHECK(PartialUpgrade::planRepoInstall(QStringList { }, sampleUpdates()) == PartialUpgrade::RepoInstallPlan { });
+}

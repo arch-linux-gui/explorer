@@ -41,9 +41,10 @@ private:
     bool verifyDesktopFile(const QString& desktopFilePath, const QStringList& nameVariants) const;
     void launchApplication();
     [[nodiscard]] bool confirmForceRemove();
-    // Repository install: transaction preview, then startInstall().
+    // Repository install: transaction preview, then startInstall() with the
+    // conflicting packages the user agreed to remove there (if any).
     void previewInstall();
-    void startInstall();
+    void startInstall(const QStringList& conflictRemovals = { });
     // Removal: transaction preview, then startUninstall(mode).
     void previewRemove(PackageCommands::RemoveMode mode);
     void startUninstall(PackageCommands::RemoveMode mode);

@@ -10,6 +10,8 @@ set(EXPLORER_HELPER_PATH "${CMAKE_INSTALL_FULL_LIBEXECDIR}/explorer/explorer-hel
 add_library(helper_core STATIC
     chaotic_aur.cpp
     chaotic_aur.h
+    conflict_check.cpp
+    conflict_check.h
     helper_commands.cpp
     helper_commands.h
     helper_config.cpp

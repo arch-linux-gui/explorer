@@ -123,6 +123,12 @@ HelperClient::RequestId HelperClient::upgradeAndInstallDeps(const QStringList& n
     return call(QStringLiteral("UpgradeAndInstallDeps"), { names }, ReplyKind::OperationId);
 }
 
+HelperClient::RequestId
+HelperClient::installRemovingConflicts(const QStringList& names, const QStringList& conflicts, bool upgrade)
+{
+    return call(QStringLiteral("InstallRemovingConflicts"), { names, conflicts, upgrade }, ReplyKind::OperationId);
+}
+
 HelperClient::RequestId HelperClient::installBuilt(const QList<QDBusUnixFileDescriptor>& packageFiles, bool asDeps)
 {
     return call(QStringLiteral("InstallBuilt"), { QVariant::fromValue(packageFiles), asDeps }, ReplyKind::OperationId);

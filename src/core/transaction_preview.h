@@ -9,7 +9,26 @@
 // What libalpm will do for an install or removal, computed with
 // alpm_trans_prepare() (never committed) before anything runs as root.
 // Built by AlpmWrapper::previewInstall()/previewRemove(); the formatting
-// helpers below are pure.
+// helpers and ConflictRemovals below are pure.
+
+// An install as explorer-helper runs it, for AlpmWrapper::previewInstall().
+struct InstallPreviewRequest
+{
+    QStringList targets;
+    // -Su: every installed package with a newer version in the sync
+    // databases is updated in the same transaction (UpgradeAndInstall, and
+    // InstallRemovingConflicts with upgrade).
+    bool upgradeSystem = false;
+    // --needed: a target installed at the sync version is left alone and
+    // listed in TransactionPreview::skipped.
+    bool needed = false;
+    // Answer pacman's "A and B are in conflict. Remove B?" with yes, as
+    // InstallRemovingConflicts does (pacman --ask=4) once the user has
+    // confirmed exactly those removals: the installed packages removed so are
+    // TransactionPreview::conflictRemovals. Otherwise a conflict makes the
+    // preview WillFail, as pacman --noconfirm fails.
+    bool removeConflicts = false;
+};
 
 enum class PreviewAction
 {
@@ -37,6 +56,9 @@ struct PreviewEntry
     qint64 downloadSize = 0;
     // Change in installed size, in bytes (negative for removals).
     qint64 installedSizeDelta = 0;
+    // A removal because a package being installed conflicts with it: that
+    // package's name (InstallPreviewRequest::removeConflicts).
+    QString conflictsWith;
 };
 
 struct TransactionPreview
@@ -62,6 +84,11 @@ struct TransactionPreview
     // Things worth knowing that don't stop the operation (a provider was
     // chosen, a package is reinstalled or downgraded...).
     QStringList notes;
+    // Targets left alone because they are installed and up to date (needed).
+    QStringList skipped;
+    // Installed packages removed because they conflict with packages being
+    // installed (removeConflicts), sorted. The user has to confirm them.
+    QStringList conflictRemovals;
 };
 
 namespace TransactionPreviewText
@@ -82,5 +109,20 @@ namespace TransactionPreviewText
 [[nodiscard]] QString summary(const TransactionPreview& preview);
 
 }  // namespace TransactionPreviewText
+
+// The conflict removals the user confirmed in the preview, against the ones
+// explorer-helper computes again (as root, from the databases pacman is
+// about to use) before it lets pacman remove conflicting packages.
+namespace ConflictRemovals
+{
+
+// Sorted, without duplicates.
+[[nodiscard]] QStringList normalized(QStringList names);
+
+// Empty if `recomputed` is the same set as `confirmed`; otherwise a
+// plain-text message saying what changed.
+[[nodiscard]] QString mismatch(const QStringList& confirmed, const QStringList& recomputed);
+
+}  // namespace ConflictRemovals
 
 #endif  // TRANSACTION_PREVIEW_H

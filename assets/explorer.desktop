@@ -11,3 +11,9 @@ Icon=/usr/share/pixmaps/explorer.png
 Comment=Install all your favourite apps
 Categories=System;Apps;
 StartupNotify=true
+SingleMainWindow=true
+Actions=settings;
+
+[Desktop Action settings]
+Name=Settings
+Exec=explorer --settings

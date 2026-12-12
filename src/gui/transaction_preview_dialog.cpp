@@ -1,10 +1,13 @@
 #include "transaction_preview_dialog.h"
 #include "../core/alpm_wrapper.h"
+#include <QCheckBox>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QStyle>
 #include <QTableWidget>
 #include <QVBoxLayout>
 #include <QtConcurrent>
@@ -34,21 +37,52 @@ QTableWidgetItem* item(const QString& text, Qt::Alignment alignment = Qt::AlignL
 
 }  // namespace
 
+namespace
+{
+
+InstallPreviewRequest installOf(const QStringList& targets)
+{
+    InstallPreviewRequest request;
+    request.targets = targets;
+    request.removeConflicts = true;
+    return request;
+}
+
+}  // namespace
+
 TransactionPreviewDialog::TransactionPreviewDialog(Operation operation, const QStringList& targets, QWidget* parent)
+    : TransactionPreviewDialog(operation, installOf(targets), parent)
+{
+}
+
+TransactionPreviewDialog::TransactionPreviewDialog(const InstallPreviewRequest& request, QWidget* parent)
+    : TransactionPreviewDialog(Operation::Install, request, parent)
+{
+}
+
+TransactionPreviewDialog::TransactionPreviewDialog(Operation operation,
+                                                   const InstallPreviewRequest& request,
+                                                   QWidget* parent)
     : QDialog(parent)
     , m_operation(operation)
+    , m_upgradeSystem(operation == Operation::Install && request.upgradeSystem)
     , m_summaryLabel(new QLabel(this))
+    , m_conflictBox(new QFrame(this))
+    , m_conflictLabel(new QLabel(m_conflictBox))
+    , m_conflictConfirm(new QCheckBox(m_conflictBox))
     , m_table(new QTableWidget(0, ColumnCount, this))
     , m_messages(new QPlainTextEdit(this))
     , m_continueButton(new QPushButton(tr("Continue"), this))
     , m_cancelButton(new QPushButton(tr("Cancel"), this))
     , m_watcher(new QFutureWatcher<TransactionPreview>(this))
 {
+    const QStringList& targets = request.targets;
     const QString names = targets.join(QStringLiteral(", "));
     switch (m_operation)
     {
     case Operation::Install:
-        setWindowTitle(tr("Install %1").arg(names));
+        setWindowTitle(m_upgradeSystem ? tr("Update the System and Install %1").arg(names)
+                                       : tr("Install %1").arg(names));
         break;
     case Operation::Remove:
         setWindowTitle(tr("Uninstall %1").arg(names));
@@ -78,6 +112,15 @@ TransactionPreviewDialog::TransactionPreviewDialog(Operation operation, const QS
     m_table->hide();
     layout->addWidget(m_table, 3);
 
+    m_conflictBox->setFrameShape(QFrame::StyledPanel);
+    auto* conflictLayout = new QVBoxLayout(m_conflictBox);
+    m_conflictLabel->setTextFormat(Qt::PlainText);
+    m_conflictLabel->setWordWrap(true);
+    conflictLayout->addWidget(m_conflictLabel);
+    conflictLayout->addWidget(m_conflictConfirm);
+    m_conflictBox->hide();
+    layout->addWidget(m_conflictBox);
+
     m_messages->setReadOnly(true);
     m_messages->hide();
     layout->addWidget(m_messages, 1);
@@ -95,13 +138,22 @@ TransactionPreviewDialog::TransactionPreviewDialog(Operation operation, const QS
     connect(m_cancelButton, &QPushButton::clicked, this, &QDialog::reject);
     connect(m_watcher, &QFutureWatcher<TransactionPreview>::finished, this, &TransactionPreviewDialog::onPreviewReady);
 
+    connect(m_conflictConfirm,
+            &QCheckBox::toggled,
+            this,
+            [this](bool checked)
+            {
+                m_continueButton->setEnabled(checked);
+                m_continueButton->setDefault(checked);
+            });
+
     const bool install = m_operation == Operation::Install;
     const bool force = m_operation == Operation::ForceRemove;
     m_watcher->setFuture(QtConcurrent::run(
-        [targets, install, force]()
+        [request, install, force]()
         {
-            return install ? AlpmWrapper::instance().previewInstall(targets)
-                           : AlpmWrapper::instance().previewRemove(targets, force);
+            return install ? AlpmWrapper::instance().previewInstall(request)
+                           : AlpmWrapper::instance().previewRemove(request.targets, force);
         }));
 }
 
@@ -114,6 +166,16 @@ void TransactionPreviewDialog::onPreviewReady()
     for (const QString& error : preview.errors)
     {
         messages.append(QStringLiteral("- ") + error);
+    }
+    if (!preview.skipped.isEmpty())
+    {
+        if (!messages.isEmpty())
+        {
+            messages.append(QString());
+        }
+        messages.append(
+            QStringLiteral("- ")
+            + tr("Already installed and up to date, left alone: %1").arg(preview.skipped.join(QStringLiteral(", "))));
     }
     if (!preview.notes.isEmpty())
     {
@@ -131,6 +193,17 @@ void TransactionPreviewDialog::onPreviewReady()
     {
     case TransactionPreview::Outcome::Ready:
         fillTable(preview);
+        if (m_upgradeSystem)
+        {
+            summary += QLatin1Char('\n')
+                + tr("Updates are pending, so the system is updated in the same step (pacman -Syu). This list uses "
+                     "the package lists on this computer; pacman refreshes them first.");
+        }
+        if (!preview.conflictRemovals.isEmpty())
+        {
+            showConflictRemovals(preview);
+            break;
+        }
         m_continueButton->setEnabled(true);
         m_continueButton->setDefault(true);
         m_continueButton->setFocus();
@@ -157,6 +230,40 @@ void TransactionPreviewDialog::onPreviewReady()
     }
 }
 
+void TransactionPreviewDialog::showConflictRemovals(const TransactionPreview& preview)
+{
+    m_conflictRemovals = preview.conflictRemovals;
+    QStringList lines;
+    for (const auto& entry : preview.removals)
+    {
+        if (!entry.conflictsWith.isEmpty())
+        {
+            lines.append(QStringLiteral("    ") + tr("%1 (conflicts with %2)").arg(entry.name, entry.conflictsWith));
+        }
+    }
+    QString text = tr("Will be removed:") + QLatin1Char('\n') + lines.join(QLatin1Char('\n')) + QStringLiteral("\n\n")
+        + tr("These installed packages conflict with the packages being installed, so they cannot stay. pacman "
+             "removes them and installs the new packages in one step.");
+    if (m_upgradeSystem)
+    {
+        text += QLatin1Char(' ')
+            + tr("If the refreshed package lists would remove anything else, nothing is installed and Explorer "
+                 "says so.");
+    }
+    m_conflictLabel->setText(text);
+    m_conflictConfirm->setText(m_conflictRemovals.size() == 1
+                                   ? tr("Remove %1").arg(m_conflictRemovals.first())
+                                   : tr("Remove these %1 packages").arg(m_conflictRemovals.size()));
+    m_conflictConfirm->setChecked(false);
+    m_conflictBox->show();
+    m_continueButton->setText(tr("Remove and Install"));
+    m_continueButton->setProperty("class", "danger-btn");
+    m_continueButton->style()->unpolish(m_continueButton);
+    m_continueButton->style()->polish(m_continueButton);
+    m_continueButton->setEnabled(false);
+    m_conflictConfirm->setFocus();
+}
+
 void TransactionPreviewDialog::fillTable(const TransactionPreview& preview)
 {
     using namespace TransactionPreviewText;
@@ -165,9 +272,16 @@ void TransactionPreviewDialog::fillTable(const TransactionPreview& preview)
     const auto addRow = [this, right](const PreviewEntry& entry, bool removal)
     {
         QString action = actionLabel(entry.action);
-        if (!entry.target)
+        if (!entry.conflictsWith.isEmpty())
         {
-            action += QStringLiteral(" ") + (removal ? tr("(no longer needed)") : tr("(dependency)"));
+            action += QStringLiteral(" ") + tr("(conflicts with %1)").arg(entry.conflictsWith);
+        }
+        else if (!entry.target)
+        {
+            action += QStringLiteral(" ")
+                + (removal                          ? tr("(no longer needed)")
+                       : entry.oldVersion.isEmpty() ? tr("(dependency)")
+                                                    : tr("(system update)"));
         }
 
         const int row = m_table->rowCount();

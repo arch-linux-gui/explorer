@@ -14,6 +14,7 @@ add_executable(explorer_tests
     test_aur_helper.cpp
     test_aur_rpc.cpp
     test_helper_client.cpp
+    test_launch_request.cpp
     test_operation_log.cpp
     test_operation_outcome.cpp
     test_operation_progress.cpp
@@ -25,6 +26,7 @@ add_executable(explorer_tests
     test_progress_tracker.cpp
     test_result_view.cpp
     test_safe_link.cpp
+    test_single_instance.cpp
     test_srcinfo.cpp
     test_system_checks.cpp
     test_systemd_unit.cpp
@@ -48,6 +50,7 @@ catch_discover_tests(explorer_tests)
 # explorer-helper's D-Bus-free logic (src/daemon/helper_core).
 add_executable(explorer_helper_tests
     test_chaotic_aur.cpp
+    test_conflict_check.cpp
     test_helper_commands.cpp
     test_helper_config.cpp
     test_keyring_setup.cpp

@@ -15,6 +15,7 @@
 #include "../src/core/helper_operations.h"
 #include "../src/core/package_manager.h"
 #include "../src/core/pacman_conf.h"
+#include "fake_alpm_root.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -1249,6 +1250,115 @@ TEST_CASE("UpgradeAndInstallDeps upgrades with the dependencies, then marks only
     }
 }
 
+namespace
+{
+
+// The NVIDIA case on a fake root: drv-utils and drv-open installed, the
+// legacy drv-580-* packages conflict with them. The helper's database
+// directory becomes the fake root's, and pacman.conf lists its repositories.
+void useConflictingDatabases(HelperFixture& f, FakeAlpmRoot& root)
+{
+    root.addLocal(FakePackage("drv-open", "620-1", { "DRV-MODULE" }).dependsOn({ "drv-utils" }));
+    root.addLocal(FakePackage("drv-utils", "620-1"));
+    root.addLocal(FakePackage("drv-prime", "1-1").dependsOn({ "drv-utils" }));
+    root.addLocal(FakePackage("editor", "1.0-1"));
+    root.addSyncDb("extra", { FakePackage("editor", "1.0-1") });
+    root.addSyncDb("chaotic-aur",
+                   { FakePackage("drv-580-dkms", "580-1", { "DRV-MODULE" }).conflictsWith({ "DRV-MODULE" }),
+                     FakePackage("drv-580-utils", "580-1", { "drv-utils" }).conflictsWith({ "drv-utils" }) });
+    const AlpmConfig config = root.config();
+    REQUIRE(QDir(f.path("db")).removeRecursively());
+    REQUIRE(QFile::link(QDir(config.dbPath).absolutePath(), f.path("db")));
+    writeFile(f.path("pacman.conf"),
+              "[options]\nArchitecture = auto\n\n[extra]\nInclude = /etc/pacman.d/mirrorlist\n\n"
+              "[chaotic-aur]\nInclude = /etc/pacman.d/chaotic-mirrorlist\n");
+}
+
+}  // namespace
+
+TEST_CASE("InstallRemovingConflicts removes exactly the confirmed conflicting packages", "[integration]")
+{
+    HelperFixture f;
+    FakeAlpmRoot root;
+    useConflictingDatabases(f, root);
+    const QStringList legacy { "drv-580-dkms", "drv-580-utils" };
+    const QStringList confirmed { "drv-utils", "drv-open" };
+
+    SECTION("invalid arguments are rejected before polkit is asked")
+    {
+        REQUIRE(errorName(f.client->call("InstallRemovingConflicts", { names(legacy), names({ }), false }))
+                == HelperDBus::errorInvalidArgument);
+        REQUIRE(
+            errorName(f.client->call("InstallRemovingConflicts", { names({ "--ask=255" }), names(confirmed), false }))
+            == HelperDBus::errorInvalidArgument);
+        REQUIRE(errorName(f.client->call("InstallRemovingConflicts", { names(legacy), names({ "-Rdd" }), false }))
+                == HelperDBus::errorInvalidArgument);
+        REQUIRE(f.polkit.requests.isEmpty());
+    }
+
+    SECTION("refused without authorization")
+    {
+        f.polkit.mode = PolkitStub::Mode::Deny;
+        REQUIRE(errorName(f.client->call("InstallRemovingConflicts", { names(legacy), names(confirmed), false }))
+                == HelperDBus::errorNotAuthorized);
+        REQUIRE(f.pacmanCalls().isEmpty());
+    }
+
+    SECTION("the confirmed set: pacman -S --needed --ask=4")
+    {
+        const QString id = f.client->start("InstallRemovingConflicts", { names(legacy), names(confirmed), false });
+        const FinishedSignal finished = f.client->waitFinished(id);
+        INFO(f.client->outputLines(id).join('\n').toStdString());
+        REQUIRE(finished.success);
+        REQUIRE(f.pacmanCalls()
+                == QList<QStringList> {
+                    { "-S", "--noconfirm", "--needed", "--ask=4", "--", "drv-580-dkms", "drv-580-utils" } });
+        REQUIRE(f.client->outputLines(id).join('\n').contains("drv-open, drv-utils"));
+        REQUIRE(f.polkit.requests.last().actionId == HelperDBus::actionManagePackages);
+    }
+
+    SECTION("with upgrade: -Sy, the check, then -Su in one operation")
+    {
+        HelperClient client(f.client->connection());
+        ClientEvents events(client);
+        const QString id = events.waitStarted(client.installRemovingConflicts(legacy, confirmed, true));
+        REQUIRE(events.waitFinished(id).success);
+        REQUIRE(f.pacmanCalls()
+                == QList<QStringList> {
+                    { "-Sy", "--noconfirm" },
+                    { "-Su", "--noconfirm", "--needed", "--ask=4", "--", "drv-580-dkms", "drv-580-utils" } });
+        REQUIRE(f.polkit.requests.size() == 1);
+    }
+
+    SECTION("a different set runs no install")
+    {
+        // drv-prime is not in conflict: a client cannot get it removed.
+        const QString more = f.client->start("InstallRemovingConflicts",
+                                             { names(legacy), names({ "drv-utils", "drv-open", "drv-prime" }), false });
+        const FinishedSignal refused = f.client->waitFinished(more);
+        REQUIRE_FALSE(refused.success);
+        REQUIRE(f.client->outputLines(more).join('\n').contains("no longer drv-prime"));
+        REQUIRE(f.pacmanCalls().isEmpty());
+
+        const QString fewer
+            = f.client->start("InstallRemovingConflicts", { names(legacy), names({ "drv-utils" }), true });
+        REQUIRE_FALSE(f.client->waitFinished(fewer).success);
+        REQUIRE(f.client->outputLines(fewer).join('\n').contains("now also drv-open"));
+        // The refresh is followed by the upgrade alone: no install, and no
+        // partial upgrade left behind.
+        REQUIRE(f.pacmanCalls() == QList<QStringList> { { "-Sy", "--noconfirm" }, { "-Su", "--noconfirm" } });
+    }
+
+    SECTION("a package pacman cannot find runs nothing")
+    {
+        const QString id
+            = f.client->start("InstallRemovingConflicts", { names({ "no-such-package" }), names(confirmed), false });
+        REQUIRE_FALSE(f.client->waitFinished(id).success);
+        REQUIRE(f.client->outputLines(id).join('\n').contains("no-such-package was not found"));
+        REQUIRE(f.pacmanCalls().isEmpty());
+    }
+}
+
 TEST_CASE("HelperClient: install, remove and upgrade report output and results", "[integration][helper_client]")
 {
     HelperFixture f;
@@ -1540,6 +1650,41 @@ TEST_CASE("PackageManager installs, removes and upgrades through the helper", "[
     REQUIRE(failed.completed.first().second.startsWith("Operation failed."));
     REQUIRE(failed.completed.first().second.contains("pacman exited with code 1"));
     REQUIRE(f.pacmanCalls().last() == QStringList { "-Rs", "--noconfirm", "--", "vlc" });
+}
+
+TEST_CASE("PackageManager installs confirmed repository packages the way the preview said",
+          "[integration][package_manager]")
+{
+    HelperFixture f;
+    FakeAlpmRoot root;
+    useConflictingDatabases(f, root);
+    PackageManager& manager = PackageManager::instance();
+    manager.setAurBackend(nullptr);
+
+    const auto install = [&manager](const QStringList& names, bool upgrade, const QStringList& conflicts)
+    {
+        ManagerEvents events;
+        manager.installRepoPackages(names, upgrade, conflicts);
+        REQUIRE(events.waitDone());
+        REQUIRE(events.errors.isEmpty());
+        INFO(events.output.toStdString());
+        REQUIRE(events.completed.first().first);
+        return events.started;
+    };
+
+    REQUIRE(install({ "editor", "drv-prime" }, false, { }) == QStringList { "Installing editor, drv-prime..." });
+    REQUIRE(install({ "editor" }, true, { }) == QStringList { "Updating the system and installing editor..." });
+    install({ "drv-580-dkms", "drv-580-utils" }, false, { "drv-utils", "drv-open" });
+    REQUIRE(f.pacmanCalls()
+            == QList<QStringList> {
+                { "-S", "--noconfirm", "--needed", "--", "editor", "drv-prime" },
+                { "-Syu", "--noconfirm", "--needed", "--", "editor" },
+                { "-S", "--noconfirm", "--needed", "--ask=4", "--", "drv-580-dkms", "drv-580-utils" } });
+
+    ManagerEvents invalid;
+    manager.installRepoPackages({ "vim", "--config=x" }, false, { });
+    REQUIRE(invalid.errors.size() == 1);
+    REQUIRE(f.pacmanCalls().size() == 3);
 }
 
 TEST_CASE("PackageManager refreshes the keyring and asks for the keyring setup", "[integration][package_manager]")

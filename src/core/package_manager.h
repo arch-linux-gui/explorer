@@ -75,6 +75,13 @@ public:
     // --needed -- packageName, one transaction, so it is not a partial
     // upgrade (see PartialUpgrade::planRepoInstall).
     void upgradeAndInstall(const QString& packageName);
+    // Installs repository packages as the user confirmed them in the
+    // transaction preview (InstallPreviewRequest with needed and
+    // removeConflicts): pacman -S --needed -- names; with upgradeSystem
+    // (updates are pending) pacman -Syu --needed -- names, one transaction;
+    // with conflictRemovals, the helper's InstallRemovingConflicts, which
+    // removes exactly those installed packages in the same transaction.
+    void installRepoPackages(const QStringList& names, bool upgradeSystem, const QStringList& conflictRemovals);
     void cancelRunningOperation();
     [[nodiscard]] bool isOperationRunning() const;
     // True while the running operation is the AUR backend's (a build can

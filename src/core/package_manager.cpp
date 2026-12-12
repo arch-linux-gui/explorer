@@ -223,6 +223,54 @@ void PackageManager::upgradeAndInstall(const QString& packageName)
                          QStringLiteral("pacman -Syu --noconfirm --needed -- ") + packageName);
 }
 
+void PackageManager::installRepoPackages(const QStringList& names,
+                                         bool upgradeSystem,
+                                         const QStringList& conflictRemovals)
+{
+    if (names.isEmpty())
+    {
+        emit operationError(tr("No package to install"));
+        return;
+    }
+    for (const QString& name : names)
+    {
+        if (!checkCanStart(name))
+        {
+            return;
+        }
+    }
+
+    const QString list = names.join(QLatin1Char(' '));
+    const QString shown = names.join(QStringLiteral(", "));
+    spdlog::info("{}",
+                 QString("Installing %1%2%3")
+                     .arg(list,
+                          upgradeSystem ? QStringLiteral(" with a system upgrade") : QString(),
+                          conflictRemovals.isEmpty()
+                              ? QString()
+                              : QStringLiteral(", removing %1").arg(conflictRemovals.join(QLatin1Char(' '))))
+                     .toStdString());
+    emit operationStarted(upgradeSystem ? tr("Updating the system and installing %1...").arg(shown)
+                                        : tr("Installing %1...").arg(shown));
+    if (!conflictRemovals.isEmpty())
+    {
+        startHelperOperation(m_helper->installRemovingConflicts(names, conflictRemovals, upgradeSystem),
+                             QStringLiteral("%1pacman %2 --noconfirm --needed --ask=4 -- %3 (removes %4)")
+                                 .arg(upgradeSystem ? QStringLiteral("pacman -Sy --noconfirm && ") : QString(),
+                                      upgradeSystem ? QStringLiteral("-Su") : QStringLiteral("-S"),
+                                      list,
+                                      conflictRemovals.join(QStringLiteral(", "))));
+        return;
+    }
+    if (upgradeSystem)
+    {
+        startHelperOperation(m_helper->upgradeAndInstall(names),
+                             QStringLiteral("pacman -Syu --noconfirm --needed -- ") + list);
+        return;
+    }
+    startHelperOperation(m_helper->install(names), QStringLiteral("pacman -S --noconfirm --needed -- ") + list);
+}
+
 void PackageManager::startHelperOperation(HelperClient::RequestId request, const QString& description)
 {
     m_running = Running::HelperRequest;

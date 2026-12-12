@@ -3,6 +3,8 @@
 #include "chaotic_aur.h"
 #include "core/package_commands.h"
 
+#include <alpm.h>
+
 namespace HelperCommands
 {
 
@@ -68,6 +70,26 @@ QStringList installFiles(const QStringList& files, bool asDeps)
         args << QStringLiteral("--asdeps");
     }
     return args << QStringLiteral("--") << files;
+}
+
+QStringList syncDatabases()
+{
+    return { QStringLiteral("-Sy"), QStringLiteral("--noconfirm") };
+}
+
+QStringList finishUpgrade()
+{
+    return { QStringLiteral("-Su"), QStringLiteral("--noconfirm") };
+}
+
+QStringList installRemovingConflicts(const QStringList& names, bool upgrade)
+{
+    return QStringList { upgrade ? QStringLiteral("-Su") : QStringLiteral("-S"),
+                         QStringLiteral("--noconfirm"),
+                         QStringLiteral("--needed"),
+                         QStringLiteral("--ask=%1").arg(int(ALPM_QUESTION_CONFLICT_PKG)),
+                         QStringLiteral("--") }
+    + names;
 }
 
 bool isConfigurableRepository(const QString& repository)
