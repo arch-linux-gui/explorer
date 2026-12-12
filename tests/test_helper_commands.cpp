@@ -16,6 +16,12 @@ TEST_CASE("HelperCommands builds pacman argv with -- before targets", "[helper_c
     REQUIRE(HelperCommands::markAsDependencies({ "a", "b" }) == QStringList { "-D", "--asdeps", "--", "a", "b" });
     REQUIRE(HelperCommands::installFiles({ "/s/package-1.pkg.tar" }, true)
             == QStringList { "-U", "--noconfirm", "--asdeps", "--", "/s/package-1.pkg.tar" });
+    REQUIRE(HelperCommands::syncDatabases() == QStringList { "-Sy", "--noconfirm" });
+    // --ask=4: ALPM_QUESTION_CONFLICT_PKG only.
+    REQUIRE(HelperCommands::installRemovingConflicts({ "a", "b" }, false)
+            == QStringList { "-S", "--noconfirm", "--needed", "--ask=4", "--", "a", "b" });
+    REQUIRE(HelperCommands::installRemovingConflicts({ "a" }, true)
+            == QStringList { "-Su", "--noconfirm", "--needed", "--ask=4", "--", "a" });
 }
 
 TEST_CASE("HelperCommands::validatePackageNames rejects options and empty input", "[helper_commands]")

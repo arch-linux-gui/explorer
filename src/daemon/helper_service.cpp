@@ -1,5 +1,7 @@
 #include "helper_service.h"
 
+#include "conflict_check.h"
+#include "core/alpm_wrapper.h"
 #include "core/atomic_file.h"
 #include "core/helper_dbus.h"
 #include "core/pacman_conf.h"
@@ -54,6 +56,8 @@ struct HelperService::Operation
     QString failure;  // last output line if the process fails
     QStringList processOutput;  // the current process's lines
     QPointer<QFutureWatcher<Staging::Result>> staging;
+    // InstallRemovingConflicts' check of the conflict removals.
+    QPointer<QFutureWatcher<TransactionPreview>> conflictCheck;
     QList<QDBusUnixFileDescriptor> packageFiles;  // kept open while staging
     QString stagingDirectory;
     // pacman's output, while it runs on a pseudo-terminal.
@@ -250,6 +254,42 @@ QString HelperService::UpgradeAndInstallDeps(const QStringList& names)
                       startProcess(m_config.pacman,
                                    HelperCommands::upgradeAndInstall(names),
                                    [this, names]() { startPacman(HelperCommands::markAsDependencies(names)); });
+                  });
+    return { };
+}
+
+QString HelperService::InstallRemovingConflicts(const QStringList& names, const QStringList& conflicts, bool upgrade)
+{
+    QString error;
+    if (!ConflictCheck::validate(names, conflicts, error))
+    {
+        sendErrorReply(QString::fromLatin1(HelperDBus::errorInvalidArgument), error);
+        return { };
+    }
+    if (m_operation)
+    {
+        sendErrorReply(QString::fromLatin1(HelperDBus::errorBusy), busyText());
+        return { };
+    }
+    authorizeThen(HelperDBus::actionManagePackages,
+                  [this, names, conflicts, upgrade](const QDBusMessage& request)
+                  {
+                      if (rejectIfBusy(request))
+                      {
+                          return;
+                      }
+                      beginOperation(request);
+                      if (!upgrade)
+                      {
+                          checkConflictsThenInstall(names, conflicts, false);
+                          return;
+                      }
+                      // The check must see the databases -Su installs from;
+                      // the -Su follows in the same operation, so no partial
+                      // upgrade is left (as in RefreshKeyring).
+                      startProcess(m_config.pacman,
+                                   HelperCommands::syncDatabases(),
+                                   [this, names, conflicts]() { checkConflictsThenInstall(names, conflicts, true); });
                   });
     return { };
 }
@@ -833,6 +873,65 @@ void HelperService::onStagingDone(bool asDeps)
         return;
     }
     startPacman(HelperCommands::installFiles(result.files, asDeps));
+}
+
+void HelperService::checkConflictsThenInstall(const QStringList& names, const QStringList& conflicts, bool upgrade)
+{
+    sendOutput(QStringLiteral("Checking which installed packages the installation removes..."));
+    InstallPreviewRequest preview;
+    preview.targets = names;
+    preview.upgradeSystem = upgrade;
+    preview.needed = true;
+    preview.removeConflicts = true;
+    const AlpmConfig config = alpmConfig();
+
+    // Loading the databases takes a moment: keep the bus responsive. The
+    // worker has its own alpm handle and touches nothing else.
+    auto* watcher = new QFutureWatcher<TransactionPreview>(this);
+    m_operation->conflictCheck = watcher;
+    connect(watcher,
+            &QFutureWatcher<TransactionPreview>::finished,
+            this,
+            [this, watcher, names, conflicts, upgrade]()
+            {
+                watcher->deleteLater();
+                if (!m_operation || m_operation->conflictCheck != watcher)
+                {
+                    return;
+                }
+                m_operation->conflictCheck = nullptr;
+                if (m_operation->cancelled)
+                {
+                    m_operation->output.addLine(cancelledText());
+                    finishOperation(false);
+                    return;
+                }
+                const ConflictCheck::Result check = ConflictCheck::evaluate(watcher->result(), conflicts);
+                for (const QString& line : check.lines)
+                {
+                    sendOutput(line);
+                }
+                if (!check.ok)
+                {
+                    spdlog::warn("InstallRemovingConflicts refused: {}", check.lines.join(' ').toStdString());
+                    finishOperation(false);
+                    return;
+                }
+                startPacman(HelperCommands::installRemovingConflicts(names, upgrade));
+            });
+    watcher->setFuture(
+        QtConcurrent::run([config, preview]() { return AlpmWrapper::previewInstallFor(config, preview); }));
+}
+
+AlpmConfig HelperService::alpmConfig() const
+{
+    QFile file(m_config.pacmanConf);
+    AlpmConfig config = parseAlpmConfig(file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString());
+    if (!m_config.dbPath.isEmpty())
+    {
+        config.dbPath = m_config.dbPath;
+    }
+    return config;
 }
 
 // ---------------------------------------------------------------------------

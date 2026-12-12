@@ -2,6 +2,7 @@
 #define HELPER_SERVICE_H
 
 #include "chaotic_aur.h"
+#include "core/alpm_config.h"
 #include "helper_config.h"
 #include "keyring_setup.h"
 #include "output_buffer.h"
@@ -73,6 +74,12 @@ class HelperService : public QObject, protected QDBusContext
                 "      <arg name=\"names\" type=\"as\" direction=\"in\"/>\n"
                 "      <arg name=\"operationId\" type=\"s\" direction=\"out\"/>\n"
                 "    </method>\n"
+                "    <method name=\"InstallRemovingConflicts\">\n"
+                "      <arg name=\"names\" type=\"as\" direction=\"in\"/>\n"
+                "      <arg name=\"conflicts\" type=\"as\" direction=\"in\"/>\n"
+                "      <arg name=\"upgrade\" type=\"b\" direction=\"in\"/>\n"
+                "      <arg name=\"operationId\" type=\"s\" direction=\"out\"/>\n"
+                "    </method>\n"
                 "    <method name=\"InstallBuilt\">\n"
                 "      <arg name=\"packageFiles\" type=\"ah\" direction=\"in\"/>\n"
                 "      <arg name=\"asDeps\" type=\"b\" direction=\"in\"/>\n"
@@ -137,6 +144,17 @@ public slots:
     // The packages change in the one -Syu transaction; -D only sets the
     // install reason of the named packages (see HelperCommands).
     Q_SCRIPTABLE QString UpgradeAndInstallDeps(const QStringList& names);
+    // Installs `names` where they conflict with installed packages (added in
+    // 0.5): `conflicts` are the installed packages the user agreed to remove
+    // in the client's transaction preview. With upgrade (updates are
+    // pending): pacman -Sy --noconfirm, the check, then pacman -Su
+    // --noconfirm --needed --ask=4 -- names; without: the check, then pacman
+    // -S --noconfirm --needed --ask=4 -- names. One operation. The check
+    // computes, with libalpm on the databases pacman is about to use, which
+    // installed packages that transaction removes for conflicts; pacman runs
+    // only if they are exactly `conflicts` (see conflict_check.h), otherwise
+    // the operation fails and nothing (but the -Sy) has run.
+    Q_SCRIPTABLE QString InstallRemovingConflicts(const QStringList& names, const QStringList& conflicts, bool upgrade);
     // Copies each file into a private staging directory, checks it with
     // alpm_pkg_load, then pacman -U --noconfirm [--asdeps] -- staged files.
     Q_SCRIPTABLE QString InstallBuilt(const QList<QDBusUnixFileDescriptor>& packageFiles, bool asDeps);
@@ -193,6 +211,12 @@ private:
     void onPacmanFinished(int exitCode, QProcess::ExitStatus exitStatus);
     void onPacmanError(QProcess::ProcessError error);
     void onStagingDone(bool asDeps);
+    // InstallRemovingConflicts after the -Sy (if any): recomputes the
+    // conflict removals on a worker thread, then runs the install or fails.
+    void checkConflictsThenInstall(const QStringList& names, const QStringList& conflicts, bool upgrade);
+    // The databases pacman uses: pacman.conf's repositories, RootDir and
+    // DBPath (or the configured dbPath).
+    [[nodiscard]] AlpmConfig alpmConfig() const;
     // Reports what it did as output lines.
     [[nodiscard]] bool rewritePacmanConf(const QString& repository, bool enabled);
 

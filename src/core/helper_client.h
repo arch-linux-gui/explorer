@@ -74,6 +74,13 @@ public:
     // operation (helper 0.5 or later), for dependencies while updates are
     // pending.
     RequestId upgradeAndInstallDeps(const QStringList& names);
+    // Installs names, removing `conflicts`, the installed packages they
+    // conflict with that the user confirmed in the transaction preview (helper
+    // 0.5 or later). upgrade: pacman -Sy, then -Su --needed --ask=4 -- names;
+    // otherwise -S --needed --ask=4 -- names. The helper first computes the
+    // conflict removals again and fails the operation, running nothing more,
+    // unless they are exactly `conflicts`.
+    RequestId installRemovingConflicts(const QStringList& names, const QStringList& conflicts, bool upgrade);
     // pacman -U of packages built by the user, passed as open files.
     RequestId installBuilt(const QList<QDBusUnixFileDescriptor>& packageFiles, bool asDeps = false);
     // "multilib", "chaotic-aur", "alg-repo" or "alg-settings". Enabling

@@ -29,6 +29,21 @@ namespace HelperCommands
 [[nodiscard]] QStringList markAsDependencies(const QStringList& names);
 [[nodiscard]] QStringList installFiles(const QStringList& files, bool asDeps);
 
+// -Sy --noconfirm: the first run of InstallRemovingConflicts with upgrade.
+// It only refreshes the sync databases; the -Su of the same operation
+// follows (or the operation fails), as in RefreshKeyring.
+[[nodiscard]] QStringList syncDatabases();
+// -S (or -Su with upgrade) --noconfirm --needed --ask=4 -- names: the
+// install of InstallRemovingConflicts, after the helper has checked that the
+// conflicts it accepts are exactly the confirmed ones (see ConflictCheck).
+//
+// --ask=4 is ALPM_QUESTION_CONFLICT_PKG. pacman answers every question as
+// --noconfirm does and then inverts the answers whose bit is set in --ask,
+// so only "A and B are in conflict. Remove B?" changes from no to yes:
+// replacements, providers, key imports and the rest are answered as in the
+// helper's other operations.
+[[nodiscard]] QStringList installRemovingConflicts(const QStringList& names, bool upgrade);
+
 // Repositories SetRepositoryEnabled accepts, and the lines written below the
 // header when a section has to be created (or has no Include/Server line);
 // empty for any other repository.
