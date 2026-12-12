@@ -9,6 +9,8 @@ A modern, native package manager for Arch Linux built with Qt6 and C++20. This i
 - **Check for Updates**: View available updates for both official and AUR packages
 - **Package Management**: Install, uninstall, and update packages
 - **No partial upgrades**: installing a repository package with nothing pending is a plain `pacman -S --needed`. If updates are pending (the installed packages are older than the local package databases), Explorer says so ("Installing <pkg> requires updating the system first", with the number of updates and their download size) and offers **Update and Install**, which runs `pacman -Syu --needed -- <pkg>` as one transaction, or Cancel; installing the package alone would be a partial upgrade, which Arch does not support. **Update** on one repository package of the Updates page always updates the whole system (`pacman -Syu`): if other updates are pending, Explorer first says "Updating <pkg> requires updating the whole system" (with the number of updates and their download size) and offers **Update System** or Cancel. An AUR install whose dependencies include repository packages asks the same way before any PKGBUILD review ("Installing <pkg> needs <n> packages from the repositories, which requires updating the system first"); **Update and Install** runs `pacman -Syu --needed -- <dependencies>` as one transaction, marks only those dependencies as such (`pacman -D --asdeps`), then builds. **Update All** runs `pacman -Syu` before its AUR builds, so it does not ask
+- **Conflicting packages**: when packages to install conflict with installed ones (switching NVIDIA driver generations: `nvidia-580xx-utils` conflicts with `nvidia-utils`, `nvidia-580xx-dkms` with `nvidia-open`), the install confirmation lists them under **Will be removed**, each with the package it conflicts with, and **Remove and Install** stays disabled until you tick that you want them removed. pacman then removes them and installs the new packages in one transaction. Installed packages that depend on a removed one are checked as pacman checks them: one that only needs `nvidia-utils` (such as `nvidia-prime`) keeps working because `nvidia-580xx-utils` provides it; one that needs a specific version (`lib32-nvidia-utils` needs `nvidia-utils=<version>`) makes the confirmation say so, and nothing runs
+- **Command line**: `explorer --install <pkg>...` shows the install confirmation for repository packages and `explorer --settings` opens the Settings tab; a running Explorer takes the request (see [Command line](#command-line))
 - **Progress and logs**: repository operations show pacman's real progress; AUR operations show their steps (fetching, review, dependencies, building with makepkg, installing; "step i of n" for several packages), with the helper's progress during the installs and makepkg's current stage while it builds. The log under **Show Logs** shows the last 5000 lines of output; **Copy Log** and **Save Log...** give the whole log of the last operation
 - **Repository settings**: Turn on multilib, ALG's own repositories (`[alg-repo]` for ALG apps such as archer, explorer and calamares; `[alg-settings]` for the desktop defaults) and Chaotic-AUR from the Settings tab. The live ISO ships only Arch's `[core]` and `[extra]`, so installed systems get the ALG repositories only when you enable them here. Chaotic-AUR is set up the way [its documentation](https://aur.chaotic.cx/docs#setup) describes: its signing key is received from keyserver.ubuntu.com (pinned by fingerprint) and locally signed, `chaotic-keyring` and `chaotic-mirrorlist` are installed from Chaotic-AUR's CDN, and `[chaotic-aur]` is appended to `pacman.conf`; then Explorer offers the full `pacman -Syu`. The key is set up again every time, since a new pacman keyring (the live ISO makes one on every boot) lacks it; run **Setup Chaotic-AUR** again to repair it
 - **System checks at launch**: A strip above the tabs shows whether packages can be installed: the pacman keyring exists (or is still being prepared by `pacman-init.service`), no other package manager holds the database lock, the package lists have been downloaded and are recent (24 hours by default; set in Settings), and every enabled repository has a mirror. Each problem comes with a fix where Explorer has one: **Set Up Keys** (`pacman-key --init` and `--populate`), **Remove Stale Lock** (only when no pacman runs), **Update System** (the full `pacman -Syu`) or **Open Mirror Settings** (starts Archer). While a check fails, Install, Remove and Update are disabled with the reason as their tooltip; browsing and search keep working. Out-of-date package lists only warn. The strip hides itself once everything passes
@@ -102,6 +104,15 @@ dependency order with `makepkg` (without `-s`) and passes the built files
 to the helper as open file descriptors (`InstallBuilt`). Explorer does not
 use `pkexec` or `sudo` anywhere.
 
+Installing packages that conflict with installed ones goes through
+`InstallRemovingConflicts`: the app sends the packages to install and the
+installed packages you agreed to remove in the confirmation. The helper
+works out again, as root and from the package databases pacman is about to
+use, which installed packages that installation removes, and runs pacman
+(with `--ask=4`, which answers only pacman's "remove the conflicting
+package?" question with yes) only if they are exactly the ones you
+confirmed. Otherwise nothing is installed and Explorer says what changed.
+
 ## Running
 
 ### From Build Directory
@@ -139,6 +150,48 @@ which bus the unprivileged app connects to.
 ```bash
 explorer
 ```
+
+## Command line
+
+```
+explorer [--install <package>... | --settings] [-v|-vv] [-D <level>]
+explorer --help | --version
+```
+
+| Option | What it does |
+|---|---|
+| (none) | Opens Explorer. |
+| `--install <package>...` | Opens Explorer with its install confirmation (the transaction preview) for these repository packages: what gets installed, updated and removed, and the download size. Nothing changes before you confirm. Packages that are installed and up to date are left alone (`--needed`). Names that no enabled repository has (by name or what a package provides, as `pacman -S` resolves them) are listed and left out; if none is left, nothing starts and **Open Settings** is offered, for example to enable Chaotic-AUR. While updates are pending, the confirmation includes them and the install is `pacman -Syu --needed -- <packages>`, one transaction, never a partial upgrade. Installed packages in conflict are handled as described under *Conflicting packages* above. Progress, the log and the failure explanations are the usual ones. Package names are lowercase letters, digits and `@ . _ + -`, not starting with `-` or `.`; at most 64. |
+| `--settings` | Opens Explorer on the Settings tab (repositories, Chaotic-AUR). |
+| `-h`, `--help` / `--version` | Prints the usage or the version and exits. |
+| `-v`, `-vv`, `-D <level>` | Log verbosity (see [Logging](#logging)). |
+
+There is one Explorer per user. If one is already running, a new `explorer`
+command passes its request to it and exits: the running window comes to the
+front (on Wayland, if the launching app passed an `XDG_ACTIVATION_TOKEN`)
+and selects Settings or opens the install confirmation. If that window is
+still busy with another install, it says so and starts nothing.
+
+Exit status: 0 when Explorer ran, or the running Explorer accepted the
+request (the installation itself happens in the window, after you confirm);
+1 if the running Explorer refused the request or did not answer; 2 for an
+unknown option or invalid arguments (with the usage on stderr).
+
+**archer** (ALG's welcome app) uses this for its *Hardware and Drivers* page:
+it no longer installs packages itself but runs, for example,
+
+```bash
+explorer --install nvidia-580xx-dkms nvidia-580xx-utils nvidia-580xx-settings linux-headers
+```
+
+With `nvidia-open`, `nvidia-utils` and `nvidia-settings` installed, Explorer
+shows those (and `libxnvctrl`, which conflicts with `libxnvctrl-580xx`, a
+dependency of `nvidia-580xx-settings`) under **Will be removed**; on
+confirmation explorer-helper runs `pacman -S --noconfirm --needed --ask=4 --
+<packages>` (with pending updates: `pacman -Sy --noconfirm`, then `pacman -Su
+--noconfirm --needed --ask=4 -- <packages>`). The `nvidia-580xx-*` packages
+come from Chaotic-AUR; without it enabled, they are reported as not found
+and **Open Settings** is offered.
 
 ## Logging
 

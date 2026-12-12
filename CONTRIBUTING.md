@@ -114,6 +114,39 @@ Runs package operations, one at a time, and reports them with
 - Cancel asks the helper to interrupt its pacman (`Cancel(id)`), or the
   AUR backend to stop its current step
 
+#### LaunchRequests and SingleInstance
+`launch_request.{h,cpp}` parses explorer's command line (QCommandLineParser:
+`--install <pkg>...`, `--settings`, `--help`, `--version`; anything else is
+a usage error, exit code 2) into a `LaunchRequest`, and encodes and decodes
+the message that carries one to a running explorer. `single_instance.{h,cpp}`
+makes explorer single-instance per user:
+
+- The first explorer listens on `<XDG_RUNTIME_DIR>/explorer-<uid>.socket`
+  (QLocalServer with `UserAccessOption`; connections from another uid are
+  dropped after an `SO_PEERCRED` check).
+- A second explorer connects, sends its request and exits 0 on `ok`, or
+  prints the error and exits 1 on `error <text>` or no answer within 5 s. It
+  blocks in `waitFor*()` while doing so: it has no window and exits right
+  after, so nothing is frozen.
+- `<socket>.lock` (QLockFile) is held from the connection attempt until the
+  first explorer listens, so two explorers started at once never both
+  listen. A socket file nobody answers on (a crashed explorer's) is removed
+  with `QLocalServer::removeServer()` before listening.
+- The message is UTF-8 lines: `explorer-launch 1`, `action show|settings|
+  install`, an optional `token <XDG activation token>`, one `package <name>`
+  per package, then an empty line. The receiver checks it again
+  (`LaunchRequests::decode`): known keys only, at most 16 KiB, at most 64
+  packages, names matching `[a-z0-9@_+][a-z0-9@._+-]*` and at most 128
+  characters, tokens printable ASCII. A rejected message is answered with
+  `error <reason>` and not acted on. `requestReceived` is emitted from the
+  event loop, not from inside the socket's signal.
+- `MainWindow::handleLaunchRequest()` raises the window (setting
+  `XDG_ACTIVATION_TOKEN` for Qt's xdg-activation support on Wayland), then
+  selects Settings or opens an `InstallRequestDialog`.
+
+The tests run a primary instance in the test process and the second one on
+a `QThread`, with the socket in a temporary directory.
+
 #### HelperClient
 Asynchronous client of the `org.arkalinuxgui.Explorer1` D-Bus interface
 (`helper_client.h`). Each call returns a request id; operations report
@@ -140,6 +173,40 @@ is unit tested; `tests/test_helper_integration.cpp` runs the binary end to
 end on a session bus. `--session-bus` and the `EXPLORER_HELPER_*`
 variables exist for tests only, are ignored on the system bus, and
 `--session-bus` is refused as root.
+
+#### Conflict removals (InstallRemovingConflicts)
+`pacman --noconfirm` answers "A and B are in conflict. Remove B?" with no,
+so an install that replaces an installed package (another NVIDIA driver
+generation) fails. Explorer handles it in three steps:
+
+1. **Preview.** `AlpmWrapper::previewInstall(InstallPreviewRequest)` with
+   `removeConflicts` answers libalpm's `ALPM_QUESTION_CONFLICT_PKG` with yes
+   during `alpm_trans_prepare` (never committed) and records which installed
+   package each conflict removes (`TransactionPreview::conflictRemovals`,
+   `PreviewEntry::conflictsWith`). libalpm then checks the dependencies of
+   what stays against the removals, as pacman does: a provider in the
+   transaction satisfies an unversioned dependency (`nvidia-prime` on
+   `nvidia-utils`), a versioned one it cannot satisfy fails the preview with
+   the package named. `needed` and `upgradeSystem` preview `--needed` and
+   `-Su` (the pending updates join the transaction).
+2. **Confirmation.** `TransactionPreviewDialog` lists the removals under
+   "Will be removed" and enables "Remove and Install" only after the user
+   ticks the checkbox; `conflictRemovals()` is what was confirmed.
+3. **Helper.** `InstallRemovingConflicts(names, conflicts, upgrade)` (with
+   upgrade: `pacman -Sy` first) computes the same preview as root with
+   `AlpmWrapper::previewInstallFor()` (a libalpm handle of its own, on a
+   worker thread) and goes on only if `ConflictCheck::evaluate()` finds
+   exactly the confirmed set; then `pacman -S|-Su --noconfirm --needed
+   --ask=4 -- names`. pacman answers every question as `--noconfirm` does
+   and then inverts those whose `ALPM_QUESTION_*` bit is set in `--ask`;
+   4 is `ALPM_QUESTION_CONFLICT_PKG`, so only the conflict answer changes.
+   The client's list is never passed to pacman: it can only make the check
+   fail, never add a removal. A conflict that appears with the refreshed
+   databases stops the operation after the `-Sy` (the next preview then
+   shows it).
+
+`Install` and `UpgradeAndInstall` are unchanged and still refuse
+conflicts; `PackageManager::installRepoPackages()` picks one of the three.
 
 #### Operation progress
 explorer-helper runs pacman on a pseudo-terminal (`daemon/pseudo_terminal`)
@@ -234,6 +301,11 @@ operation)`.
 - **UpdatesWidget**: Update management
 - **PackageCard**: Reusable package display widget
 - **PackageDetailsDialog**: Detailed package information
+- **TransactionPreviewDialog**: What an install or removal changes, with
+  the confirmation of conflict removals
+- **InstallRequestDialog**: `explorer --install`: looks the names up,
+  plans the system update if updates are pending, opens the preview and
+  runs the install with progress, log and failure explanation
 
 ## Design Decisions
 
@@ -375,6 +447,8 @@ removals and upgrades, `UpgradeAndInstall`, the single `pacman -Syu
 --needed -- <pkg>` transaction for installing while updates are pending,
 `UpgradeAndInstallDeps`, the same for an AUR build's repository
 dependencies followed by `pacman -D --asdeps` for them,
+`InstallRemovingConflicts`, an install that removes the conflicting
+installed packages the user confirmed,
 updating `archlinux-keyring` followed by a full
 upgrade (`RefreshKeyring`), enabling or disabling `multilib`, `alg-repo`,
 `alg-settings` or `chaotic-aur` (including Chaotic-AUR's key, keyring and
