@@ -270,6 +270,26 @@ QSet<QString> AlpmWrapper::installedPackageNames()
     return names;
 }
 
+QSet<QString> AlpmWrapper::syncPackageNames()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    QSet<QString> names;
+    if (!m_initialized)
+    {
+        return names;
+    }
+
+    for (alpm_list_t* i = m_syncDbs; i; i = i->next)
+    {
+        for (alpm_list_t* j = alpm_db_get_pkgcache(static_cast<alpm_db_t*>(i->data)); j; j = j->next)
+        {
+            names.insert(QString::fromUtf8(alpm_pkg_get_name(static_cast<alpm_pkg_t*>(j->data))));
+        }
+    }
+    return names;
+}
+
 PackageInfo AlpmWrapper::getPackageInfo(const QString& packageName)
 {
     std::lock_guard<std::mutex> lock(m_mutex);

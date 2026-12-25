@@ -23,7 +23,9 @@ class PackageGrid;
  * A search has a libalpm part (on the thread pool, through m_repoWatcher) and
  * an AUR part (AurHelper::requestSearch); both start together and feed one
  * CombinedRequest. Repository results are shown as soon as they arrive; when
- * the AUR fails they stay, with a notice. A new search starts a new
+ * the AUR fails they stay, with a notice. An AUR result named like a package
+ * in an enabled sync DB (e.g. chaotic-aur) is hidden unless the filter is
+ * "AUR", so the prebuilt package is the one offered. A new search starts a new
  * generation, cancels the old AUR request and drops late answers.
  *
  * Memory Management:
@@ -53,6 +55,7 @@ private:
         quint64 generation = 0;
         QVector<PackageInfo> packages;
         QSet<QString> installed;  // installed package names, for the badges
+        QSet<QString> syncNames;  // every sync DB package, to drop AUR copies
     };
 
     void setupUi();
@@ -78,6 +81,9 @@ private:
     // The query of the last search, for refresh().
     QString m_lastQuery;
     QSet<QString> m_installed;
+    // Names in the enabled sync DBs when the search ran; AUR results with one
+    // of them are hidden (ResultView::searchResults).
+    QSet<QString> m_syncNames;
     quint64 m_aurRequestId = 0;  // 0: no AUR search in flight
 
 private slots:

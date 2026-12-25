@@ -58,4 +58,33 @@ QVector<PackageInfo> filterByText(const QVector<PackageInfo>& packages, const QS
     return filtered;
 }
 
+QVector<PackageInfo> withoutRepositoryCopies(const QVector<PackageInfo>& aurPackages, const QSet<QString>& syncNames)
+{
+    QVector<PackageInfo> kept;
+    kept.reserve(aurPackages.size());
+    for (const auto& pkg : aurPackages)
+    {
+        if (!syncNames.contains(pkg.name))
+        {
+            kept.append(pkg);
+        }
+    }
+    return kept;
+}
+
+QVector<PackageInfo> searchResults(const QVector<PackageInfo>& repositoryPackages,
+                                   const QVector<PackageInfo>& aurPackages,
+                                   const QSet<QString>& syncNames,
+                                   const QString& filter)
+{
+    if (filter.compare(QLatin1String("aur"), Qt::CaseInsensitive) == 0)
+    {
+        return filterByRepository(aurPackages, filter);
+    }
+
+    QVector<PackageInfo> all = repositoryPackages;
+    all.append(withoutRepositoryCopies(aurPackages, syncNames));
+    return filterByRepository(all, filter);
+}
+
 }  // namespace ResultView

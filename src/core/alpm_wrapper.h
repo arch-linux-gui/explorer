@@ -65,6 +65,10 @@ public:
     // Names of all installed packages, in one pass over the local DB. Call it
     // once (on a worker thread) instead of isPackageInstalled() per item.
     QSet<QString> installedPackageNames();
+    // Names of all packages in the enabled sync DBs (core, extra, chaotic-aur,
+    // alg-repo, ...), in one pass. Search drops AUR results with these names:
+    // a repository already ships that package prebuilt. Call it on a worker.
+    QSet<QString> syncPackageNames();
     PackageInfo getPackageInfo(const QString& packageName);
     // For each installed package, the first sync DB that has it decides (as
     // in pacman); an update is reported only if that version is newer.

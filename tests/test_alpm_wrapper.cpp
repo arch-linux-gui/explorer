@@ -171,6 +171,7 @@ TEST_CASE("AlpmWrapper::reload reads pacman.conf and the databases again", "[alp
     REQUIRE(alpm.initializeFromFile(confPath));
     REQUIRE(alpm.getPackageInfo("spotify").name.isEmpty());
     REQUIRE(alpm.installedPackageNames() == QSet<QString> { "glibc" });
+    REQUIRE(alpm.syncPackageNames() == QSet<QString> { "glibc" });
 
     SECTION("a repository enabled since is used, ahead of the AUR")
     {
@@ -183,11 +184,14 @@ TEST_CASE("AlpmWrapper::reload reads pacman.conf and the databases again", "[alp
         REQUIRE(info.name == "spotify");
         REQUIRE(info.repository == "chaotic-aur");
         REQUIRE(alpm.searchPackages("spot").size() == 1);
+        // Search hides the AUR copy of spotify from now on.
+        REQUIRE(alpm.syncPackageNames() == QSet<QString> { "glibc", "spotify" });
 
         // And no longer once it is disabled again.
         writeConf({ "core" });
         REQUIRE(alpm.reload());
         REQUIRE(alpm.getPackageInfo("spotify").name.isEmpty());
+        REQUIRE(alpm.syncPackageNames() == QSet<QString> { "glibc" });
     }
     SECTION("packages installed since are seen")
     {
@@ -206,4 +210,20 @@ TEST_CASE("AlpmWrapper::reload reads pacman.conf and the databases again", "[alp
         REQUIRE(alpm.reload());
         REQUIRE(alpm.installedPackageNames() == QSet<QString> { "glibc" });
     }
+}
+
+TEST_CASE("AlpmWrapper::syncPackageNames lists the names in every sync DB", "[alpm_wrapper]")
+{
+    FakeAlpmRoot root;
+    root.addLocal({ "my-aur-tool", "0.1-1", { } });
+    root.addSyncDb("core", { { "glibc", "2.40-1", { } } });
+    root.addSyncDb("extra", { { "spotify-launcher", "0.5-1", { "spotify" } } });
+    root.addSyncDb("chaotic-aur", { { "spotify", "1:1.2-1", { } } });
+
+    AlpmSession session(root.config());
+    REQUIRE(session.ok);
+
+    // Names only: what a package provides is not its name; installed
+    // packages that no sync DB has are not included.
+    REQUIRE(AlpmWrapper::instance().syncPackageNames() == QSet<QString> { "glibc", "spotify-launcher", "spotify" });
 }
