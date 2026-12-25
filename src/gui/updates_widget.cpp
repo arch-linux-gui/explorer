@@ -9,6 +9,7 @@
 #include "partial_upgrade_prompt.h"
 #include "plain_text_log.h"
 #include "progress_view.h"
+#include "state_reloader.h"
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QMessageBox>
@@ -158,7 +159,9 @@ void UpdatesWidget::setupUi()
     headerLayout->addWidget(m_countLabel);
 
     m_checkButton->setMinimumHeight(35);
-    connect(m_checkButton, &QPushButton::clicked, this, &UpdatesWidget::checkForUpdates);
+    // Reopens the databases first; MainWindow calls checkForUpdates() once
+    // they are reloaded.
+    connect(m_checkButton, &QPushButton::clicked, this, []() { StateReloader::instance().requestReload(); });
     headerLayout->addWidget(m_checkButton);
 
     m_updateAllButton->setMinimumHeight(35);
@@ -596,10 +599,7 @@ void UpdatesWidget::onOperationStatus(const QString& text, int percent)
 
 void UpdatesWidget::onOperationCompleted(bool success, const QString& message)
 {
-    // Refresh ALPM state so subsequent queries reflect the changes
-    AlpmWrapper::instance().release();
-    AlpmWrapper::instance().initialize();
-
+    // StateReloader reopens the databases; MainWindow then checks again.
     hideProgress();
     m_cancelButton->hide();
     // The result, e.g. why an AUR build stopped; shown in the log.
@@ -632,10 +632,6 @@ void UpdatesWidget::onOperationCompleted(bool success, const QString& message)
 void UpdatesWidget::onOperationError(const QString& error)
 {
     Q_UNUSED(error);
-
-    // Refresh ALPM state (best-effort)
-    AlpmWrapper::instance().release();
-    AlpmWrapper::instance().initialize();
 
     hideProgress();
     m_cancelButton->hide();

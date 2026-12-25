@@ -46,6 +46,8 @@ public:
 private:
     void setupUi();
     void createMenuBar();
+    // StateReloader reopened the databases: every page fetches its data again.
+    void onStateReloaded();
     void loadStyleSheet();
     // Builds AUR packages in-app; PackageManager owns it.
     void setupAurBackend();

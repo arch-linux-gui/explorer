@@ -238,9 +238,7 @@ void InstallRequestDialog::onOperationCompleted(bool success, const QString& mes
     {
         return;
     }
-    // Later queries see the change.
-    AlpmWrapper::instance().release();
-    AlpmWrapper::instance().initialize();
+    // StateReloader reopens the databases, so later queries see the change.
     m_progressLabel->hide();
     m_progressBar->hide();
 

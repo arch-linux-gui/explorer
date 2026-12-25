@@ -151,3 +151,74 @@ TEST_CASE("ResultView filters by repository and text", "[result_view]")
     REQUIRE(names(ResultView::filterByText(packages, "BROWSER")) == QStringList { "firefox", "brave-bin" });
     REQUIRE(names(ResultView::filterByText(packages, "lin")) == QStringList { "linux" });
 }
+
+TEST_CASE("withoutRepositoryCopies drops AUR packages a sync database ships", "[result_view]")
+{
+    const QVector<PackageInfo> aur
+        = { pkg("spotify", "AUR"), pkg("spotify-adblock", "AUR"), pkg("yay", "AUR"), pkg("Spotify-cli", "AUR") };
+
+    SECTION("names in any sync db are dropped, order kept")
+    {
+        const QSet<QString> sync { "spotify", "yay", "firefox" };
+        REQUIRE(names(ResultView::withoutRepositoryCopies(aur, sync))
+                == QStringList { "spotify-adblock", "Spotify-cli" });
+    }
+    SECTION("names compare exactly")
+    {
+        REQUIRE(names(ResultView::withoutRepositoryCopies(aur, { "spotify-cli", "spotify-adbloc" })) == names(aur));
+    }
+    SECTION("no sync names (libalpm not open): everything stays")
+    {
+        REQUIRE(names(ResultView::withoutRepositoryCopies(aur, { })) == names(aur));
+    }
+}
+
+TEST_CASE("searchResults shows the repository copy instead of the AUR one", "[result_view]")
+{
+    // spotify is in chaotic-aur and the AUR; ncspot is in extra and its AUR
+    // name matched by description only (not in the repository results).
+    const QVector<PackageInfo> repo = { pkg("spotify", "chaotic-aur"), pkg("spotify-launcher", "extra") };
+    const QVector<PackageInfo> aur = { pkg("spotify", "AUR"), pkg("spotify-adblock", "AUR"), pkg("ncspot", "AUR") };
+    const QSet<QString> sync { "spotify", "spotify-launcher", "ncspot", "firefox" };
+
+    SECTION("all: repository results, then AUR results no repository has")
+    {
+        const QStringList expected { "spotify", "spotify-launcher", "spotify-adblock" };
+        REQUIRE(names(ResultView::searchResults(repo, aur, sync, "all")) == expected);
+        REQUIRE(names(ResultView::searchResults(repo, aur, sync, { })) == expected);
+        const QVector<PackageInfo> all = ResultView::searchResults(repo, aur, sync, "all");
+        REQUIRE(all[0].repository == "chaotic-aur");
+    }
+    SECTION("a repository filter")
+    {
+        REQUIRE(names(ResultView::searchResults(repo, aur, sync, "chaotic-aur")) == QStringList { "spotify" });
+        REQUIRE(names(ResultView::searchResults(repo, aur, sync, "extra")) == QStringList { "spotify-launcher" });
+    }
+    SECTION("the AUR filter lists every AUR result, copies included")
+    {
+        const QStringList expected { "spotify", "spotify-adblock", "ncspot" };
+        REQUIRE(names(ResultView::searchResults(repo, aur, sync, "AUR")) == expected);
+        REQUIRE(names(ResultView::searchResults(repo, aur, sync, "aur")) == expected);
+    }
+    SECTION("after a reload without chaotic-aur the AUR copy is back")
+    {
+        const QVector<PackageInfo> extraOnly = { pkg("spotify-launcher", "extra") };
+        const QSet<QString> fewer { "spotify-launcher", "ncspot" };
+        REQUIRE(names(ResultView::searchResults(extraOnly, aur, fewer, "all"))
+                == QStringList { "spotify-launcher", "spotify", "spotify-adblock" });
+    }
+}
+
+TEST_CASE("CombinedRequest exposes its parts separately", "[combined_request]")
+{
+    CombinedRequest<PackageInfo> request;
+    const quint64 gen = request.start();
+    REQUIRE(request.setLocal(gen, { pkg("spotify", "chaotic-aur") }));
+    REQUIRE(request.setRemote(gen, { pkg("spotify", "AUR"), pkg("yay", "AUR") }));
+    REQUIRE(names(request.local()) == QStringList { "spotify" });
+    REQUIRE(names(request.remote()) == QStringList { "spotify", "yay" });
+
+    request.start();
+    REQUIRE(request.local().isEmpty());
+    REQUIRE(request.remote().isEmpty());
+}

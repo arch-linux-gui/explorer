@@ -31,12 +31,18 @@ HomeWidget::HomeWidget(QWidget* parent)
             this,
             [this](const PackageInfo&, int) { checkInstalledPackages(); });
 
-    // Resolve the featured list against the sync DBs on a worker.
-    m_featuredWatcher->setFuture(QtConcurrent::run(&HomeWidget::resolveFeaturedPackages, featuredPackages()));
+    reload();
 
     // Periodically check installation status
     connect(m_updateTimer, &QTimer::timeout, this, &HomeWidget::checkInstalledPackages);
     m_updateTimer->start(3000);  // Check every 3 seconds
+}
+
+void HomeWidget::reload()
+{
+    // Resolve the featured list against the sync DBs on a worker. A
+    // resolution still running is superseded, not waited for.
+    m_featuredWatcher->setFuture(QtConcurrent::run(&HomeWidget::resolveFeaturedPackages, featuredPackages()));
 }
 
 void HomeWidget::setupUi()
@@ -109,6 +115,10 @@ HomeWidget::FeaturedLoad HomeWidget::resolveFeaturedPackages(QVector<PackageInfo
 
 void HomeWidget::onFeaturedLoaded()
 {
+    if (!m_featuredWatcher->isFinished())
+    {
+        return;  // superseded by reload(); its own finished() follows
+    }
     const FeaturedLoad load = m_featuredWatcher->result();
     m_grid->setPackages(load.packages, load.installed);
     m_featuredLoaded = true;
@@ -117,7 +127,7 @@ void HomeWidget::onFeaturedLoaded()
 void HomeWidget::checkInstalledPackages()
 {
     // Skip while the list itself is loading or the previous check still runs.
-    if (!m_featuredLoaded || m_statusWatcher->isRunning())
+    if (!m_featuredLoaded || m_featuredWatcher->isRunning() || m_statusWatcher->isRunning())
     {
         return;
     }

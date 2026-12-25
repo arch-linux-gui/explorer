@@ -94,7 +94,16 @@ void SearchWidget::onSearchClicked()
     }
 
     // A search still running is superseded, not waited for.
+    m_lastQuery = query;
     performSearch(query);
+}
+
+void SearchWidget::refresh()
+{
+    if (!m_lastQuery.isEmpty())
+    {
+        performSearch(m_lastQuery);
+    }
 }
 
 void SearchWidget::performSearch(const QString& query)
@@ -106,6 +115,7 @@ void SearchWidget::performSearch(const QString& query)
     }
     const quint64 generation = m_search.start();
     m_installed.clear();
+    m_syncNames.clear();
     m_grid->clear();
 
     setSearching(true);
@@ -119,7 +129,9 @@ void SearchWidget::performSearch(const QString& query)
         [generation, alpmQuery]()
         {
             auto& alpm = AlpmWrapper::instance();
-            return RepoSearch { generation, alpm.searchPackages(alpmQuery), alpm.installedPackageNames() };
+            return RepoSearch {
+                generation, alpm.searchPackages(alpmQuery), alpm.installedPackageNames(), alpm.syncPackageNames()
+            };
         }));
 
     // The AUR at the same time.
@@ -134,6 +146,7 @@ void SearchWidget::onRepoSearchFinished()
         return;  // superseded by a newer search
     }
     m_installed = std::move(result.installed);
+    m_syncNames = std::move(result.syncNames);
     showResults();
 }
 
@@ -178,9 +191,11 @@ void SearchWidget::showResults()
         return;
     }
 
-    const QVector<PackageInfo> all = m_search.results();
+    const QVector<PackageInfo> all
+        = ResultView::searchResults(m_search.local(), m_search.remote(), m_syncNames, QStringLiteral("all"));
     const QString filter = m_filterCombo->currentData().toString();
-    const QVector<PackageInfo> shown = ResultView::filterByRepository(all, filter);
+    const QVector<PackageInfo> shown
+        = ResultView::searchResults(m_search.local(), m_search.remote(), m_syncNames, filter);
 
     QStringList status;
     if (!m_search.remoteDone())
@@ -195,13 +210,9 @@ void SearchWidget::showResults()
     if (m_search.isComplete())
     {
         setSearching(false);
-        if (all.isEmpty())
+        if (shown.isEmpty())
         {
-            status.prepend(tr("No results found"));
-        }
-        else if (shown.isEmpty())
-        {
-            status.prepend(tr("No results found for selected filter"));
+            status.prepend(all.isEmpty() ? tr("No results found") : tr("No results found for selected filter"));
         }
         spdlog::info("{}", (QString("Search completed: %1 results").arg(all.size())).toStdString());
     }

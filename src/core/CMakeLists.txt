@@ -53,10 +53,14 @@ add_library(core STATIC
     pacman_conf_edit.h
     partial_upgrade.cpp
     partial_upgrade.h
+    pgp_keys.cpp
+    pgp_keys.h
     proc_scan.cpp
     proc_scan.h
     progress_tracker.cpp
     progress_tracker.h
+    reload_scheduler.cpp
+    reload_scheduler.h
     result_view.cpp
     result_view.h
     safe_link.cpp

@@ -29,7 +29,7 @@ bool AlpmWrapper::initialize()
         return true;
     }
 
-    m_useSystemConfig = true;
+    m_configPath = QStringLiteral("/etc/pacman.conf");
     return initializeLocked();
 }
 
@@ -38,16 +38,25 @@ bool AlpmWrapper::initialize(const AlpmConfig& config)
     std::lock_guard<std::mutex> lock(m_mutex);
 
     releaseLocked();
-    m_useSystemConfig = false;
+    m_configPath.clear();
     m_config = config;
+    return initializeLocked();
+}
+
+bool AlpmWrapper::initializeFromFile(const QString& pacmanConfPath)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    releaseLocked();
+    m_configPath = pacmanConfPath;
     return initializeLocked();
 }
 
 bool AlpmWrapper::initializeLocked()
 {
-    if (m_useSystemConfig)
+    if (!m_configPath.isEmpty())
     {
-        m_config = readSystemConfig();
+        m_config = readConfigFile(m_configPath);
     }
 
     m_handle = openHandle(m_config);
@@ -261,6 +270,26 @@ QSet<QString> AlpmWrapper::installedPackageNames()
     return names;
 }
 
+QSet<QString> AlpmWrapper::syncPackageNames()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    QSet<QString> names;
+    if (!m_initialized)
+    {
+        return names;
+    }
+
+    for (alpm_list_t* i = m_syncDbs; i; i = i->next)
+    {
+        for (alpm_list_t* j = alpm_db_get_pkgcache(static_cast<alpm_db_t*>(i->data)); j; j = j->next)
+        {
+            names.insert(QString::fromUtf8(alpm_pkg_get_name(static_cast<alpm_pkg_t*>(j->data))));
+        }
+    }
+    return names;
+}
+
 PackageInfo AlpmWrapper::getPackageInfo(const QString& packageName)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -389,12 +418,12 @@ QStringList AlpmWrapper::convertDependList(alpm_list_t* deps)
     return result;
 }
 
-AlpmConfig AlpmWrapper::readSystemConfig()
+AlpmConfig AlpmWrapper::readConfigFile(const QString& path)
 {
-    QFile file("/etc/pacman.conf");
+    QFile file(path);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
     {
-        spdlog::error("Failed to open /etc/pacman.conf, using default databases");
+        spdlog::error("Failed to open {}, using default databases", path.toStdString());
         AlpmConfig config;
         config.repositories = { "core", "extra" };
         return config;
@@ -405,21 +434,25 @@ AlpmConfig AlpmWrapper::readSystemConfig()
     return config;
 }
 
-void AlpmWrapper::refreshDatabases()
+bool AlpmWrapper::reload()
 {
     std::lock_guard<std::mutex> lock(m_mutex);
 
-    if (!m_initialized)
-    {
-        spdlog::error("ALPM not initialized");
-        return;
-    }
-
-    // Re-initialize under the same lock to pick up new repositories.
+    // Under the same lock: a query in between would find no handle.
     releaseLocked();
-    if (initializeLocked())
+    if (!initializeLocked())
     {
-        spdlog::info("ALPM databases refreshed");
+        return false;
+    }
+    spdlog::info("ALPM databases reloaded");
+    return true;
+}
+
+void AlpmWrapper::refreshDatabases()
+{
+    if (!reload())
+    {
+        spdlog::error("Reloading the ALPM databases failed");
     }
 }
 

@@ -26,7 +26,8 @@
  * Repository changes, removing the Chaotic-AUR packages and the stale-lock
  * removal go through explorer-helper (its own HelperClient), asynchronously;
  * the system upgrade goes through PackageManager. pacman.conf is only read
- * here, to show the current state.
+ * here, to show the current state. After a repository change the page asks
+ * StateReloader to reopen the databases, so the other pages follow.
  *
  * Memory Management:
  * - All Qt widget members use Qt parent-child ownership (raw pointers are non-owning)
@@ -41,6 +42,10 @@ public:
 
     bool isMultilibEnabled() const;
     bool isChaoticAurEnabled() const;
+    // Shows the repositories as /etc/pacman.conf has them now (changed
+    // outside explorer, say), unless the user has unapplied changes or one
+    // is being applied; emits the *StatusChanged signals for what changed.
+    void syncWithPacmanConf();
 
 signals:
     void multilibStatusChanged(bool enabled);
@@ -87,6 +92,9 @@ private:
     void updateHelperButtons();
     // Re-reads pacman.conf after a change and notifies about what changed.
     void reloadRepositoryState();
+    // After helper steps: reloadRepositoryState(), then a StateReloader
+    // reload, so the other pages see the new repositories.
+    void afterHelperChange();
     void onRepositoryChangeDone(bool success, const QString& message);
 
     void onHelperOperationStarted(HelperClient::RequestId request, const QString& operationId);

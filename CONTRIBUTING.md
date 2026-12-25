@@ -98,6 +98,19 @@ Wraps libalpm functionality with thread-safe operations:
 - Update detection
 - Package information retrieval
 
+libalpm reads `pacman.conf` only when the handle is opened and keeps the
+databases it has read, so the handle must be reopened when they change
+(`AlpmWrapper::reload()`, in one step under the lock). The GUI does this in
+one place only: `gui/state_reloader` (`StateReloader`) reloads on the thread
+pool after every completed operation, after a repository change in Settings
+(enabling Chaotic-AUR, say) and on **File > Refresh** (F5) and the Installed
+and Updates pages' buttons, then emits `reloaded()`, and `MainWindow` has
+every page fetch its data again. Requests coalesce, and wait while an
+operation runs (`core/reload_scheduler`). A reload never syncs the databases
+(no `pacman -Sy`); new package lists come only with `pacman -Syu`. Don't
+call `release()`/`initialize()` to refresh: a query in between finds no
+handle.
+
 #### AurHelper
 Handles AUR integration:
 - Package search via AUR RPC API

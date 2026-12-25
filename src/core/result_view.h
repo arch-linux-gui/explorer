@@ -2,6 +2,7 @@
 #define RESULT_VIEW_H
 
 #include "../utils/types.h"
+#include <QSet>
 #include <QString>
 #include <QVector>
 
@@ -33,6 +34,23 @@ struct GridCell
 // Packages whose name or description contains `text` (case-insensitive), or all
 // of them for an empty (or blank) text.
 [[nodiscard]] QVector<PackageInfo> filterByText(const QVector<PackageInfo>& packages, const QString& text);
+
+// AUR packages whose name is in none of the sync databases (`syncNames`,
+// from AlpmWrapper::syncPackageNames()): a package that core, extra,
+// chaotic-aur, alg-repo, ... ship prebuilt is not offered again as an AUR
+// build. Names compare exactly, as pacman's do. Order is kept.
+[[nodiscard]] QVector<PackageInfo> withoutRepositoryCopies(const QVector<PackageInfo>& aurPackages,
+                                                           const QSet<QString>& syncNames);
+
+// What a search shows for `filter` (a repository name, "all" or empty):
+// repository results first, then the AUR results no sync database has
+// (withoutRepositoryCopies). Only an explicit "AUR" filter lists every AUR
+// result, the copies of repository packages included: the user asked for
+// the AUR build.
+[[nodiscard]] QVector<PackageInfo> searchResults(const QVector<PackageInfo>& repositoryPackages,
+                                                 const QVector<PackageInfo>& aurPackages,
+                                                 const QSet<QString>& syncNames,
+                                                 const QString& filter);
 
 }  // namespace ResultView
 

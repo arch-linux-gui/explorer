@@ -21,6 +21,7 @@ case "$1" in
     if [ ! -e "$d/empty-repo" ]; then
       cp "$d/PKGBUILD.src" "$dir/PKGBUILD"
       [ -e "$d/no-srcinfo" ] || cp "$d/SRCINFO" "$dir/.SRCINFO"
+      [ -d "$d/keys" ] && cp -r "$d/keys" "$dir/keys"
     fi
     echo 1111 > "$dir/.git/HEAD_ID"
     echo "Cloning into '$dir'..." >&2 ;;
@@ -54,6 +55,41 @@ case "$1" in
 esac
 )SH";
 
+// A keyring is a file of fingerprints. An .asc "key" holds its fingerprint.
+// A keyserver has every key if "$d/keyserver-<name>" exists (name: the
+// --keyserver value with / and : removed, or "default").
+const char* FakeGpg = R"SH(#!/bin/bash
+d="$(dirname "$0")"
+echo "gpg $*" >> "$d/log"
+touch "$d/keyring"
+keyserver=default
+while [ "$1" != "--" ]; do
+  case "$1" in
+    --keyserver) keyserver="${2//[\/:]/}"; shift ;;
+    --list-keys|--import|--recv-keys) mode="$1" ;;
+  esac
+  shift
+done
+shift
+rc=0
+case "$mode" in
+  --list-keys)
+    for k in "$@"; do
+      if grep -qx "$k" "$d/keyring"; then printf 'pub:-:255:22:%s:1::::::scESC:\nfpr:::::::::%s:\n' "${k: -16}" "$k"
+      else echo "gpg: error reading key: No public key" >&2; rc=2; fi
+    done ;;
+  --import)
+    for f in "$@"; do cat "$f" >> "$d/keyring"; echo "gpg: key imported" >&2; done ;;
+  --recv-keys)
+    if [ -e "$d/keyserver-$keyserver" ]; then printf '%s\n' "$@" >> "$d/keyring"
+    else echo "gpg: keyserver receive failed: No data" >&2; rc=2; fi ;;
+esac
+exit $rc
+)SH";
+
+const char* KeyA = "E1096BCBFF6D418796DE78515384CE82BA52C83A";
+const char* KeyB = "0123456789ABCDEF0123456789ABCDEF01234567";
+
 const char* SrcInfoText = "pkgbase = foo\n\tpkgver = 1.0\n\tpkgrel = 1\n\tarch = x86_64\n\tdepends = glibc\n"
                           "\npkgname = foo\n\npkgname = foo-docs\n\tarch = any\n";
 
@@ -64,6 +100,7 @@ public:
     {
         write("git", FakeGit, true);
         write("makepkg", FakeMakepkg, true);
+        write("gpg", FakeGpg, true);
         write("SRCINFO", SrcInfoText);
         write("PKGBUILD.src", "pkgname=(foo foo-docs)\npkgver=1.0\n");
     }
@@ -99,6 +136,8 @@ public:
         AurBuildJobConfig config;
         config.gitProgram = path("git");
         config.makepkgProgram = path("makepkg");
+        config.gpgProgram = path("gpg");
+        config.keyservers = QStringList { QString(), "hkps://keys.example.org" };
         config.cacheRoot = path("cache/aur");
         config.aurUrl = "https://aur.example.org";
         config.runningAsRoot = [] { return false; };
@@ -401,4 +440,138 @@ TEST_CASE("AurBuildJob can be cancelled", "[aur_build_job]")
         REQUIRE(job.stage() == AurBuildJob::Stage::Cancelled);
         REQUIRE(matching(tools.log(), "--packagelist").isEmpty());
     }
+}
+
+namespace
+{
+
+// foo with validpgpkeys (spotify's shape: one key, shipped in keys/pgp).
+void useSignedSources(const FakeTools& tools, const QStringList& validpgpkeys)
+{
+    QString text = "pkgbase = foo\n\tpkgver = 1.0\n\tpkgrel = 1\n\tarch = x86_64\n";
+    for (const auto& key : validpgpkeys)
+    {
+        text += "\tvalidpgpkeys = " + key + '\n';
+    }
+    text += "\npkgname = foo\n";
+    tools.write("SRCINFO", text.toUtf8());
+}
+
+void shipKeyFile(const FakeTools& tools, const QString& fileName, const QString& fingerprint)
+{
+    REQUIRE(QDir().mkpath(tools.path("keys/pgp")));
+    tools.write("keys/pgp/" + fileName, (fingerprint + '\n').toUtf8());
+}
+
+void buildAfterReview(AurBuildJob& job, JobRecorder& rec)
+{
+    runToReview(job, rec);
+    job.continueBuild();
+    REQUIRE(TestApp::waitFor([&] { return rec.done; }));
+}
+
+}  // namespace
+
+TEST_CASE("AurBuildJob imports validpgpkeys from the clone's keys/pgp before makepkg", "[aur_build_job]")
+{
+    TestApp::ensure();
+    FakeTools tools;
+    useSignedSources(tools, { KeyA });
+    shipKeyFile(tools, QString(KeyA) + ".asc", KeyA);
+    // Not a listed key: never imported.
+    shipKeyFile(tools, QString(KeyB) + ".asc", KeyB);
+    AurBuildJob job("foo", tools.config());
+    JobRecorder rec(job);
+
+    buildAfterReview(job, rec);
+    REQUIRE(rec.error.isEmpty());
+
+    const QString dir = tools.path("cache/aur/foo");
+    const QStringList gpgCalls = matching(tools.log(), "gpg ");
+    REQUIRE(gpgCalls
+            == QStringList { QString("gpg --batch --with-colons --list-keys -- %1").arg(KeyA),
+                             QString("gpg --batch --import -- %1/keys/pgp/%2.asc").arg(dir, KeyA),
+                             QString("gpg --batch --with-colons --list-keys -- %1").arg(KeyA) });
+    // The keys are in place before makepkg runs.
+    const QStringList log = tools.log();
+    REQUIRE(log.indexOf(gpgCalls.last()) < log.indexOf("makepkg " + dir + " --noconfirm"));
+    REQUIRE(rec.stages.contains(AurBuildJob::Stage::ImportingKeys));
+    REQUIRE(rec.stages.indexOf(AurBuildJob::Stage::ImportingKeys)
+            == rec.stages.indexOf(AurBuildJob::Stage::Building) - 1);
+    REQUIRE(rec.files == QStringList { dir + "/foo-1.0-1-x86_64.pkg.tar.zst" });
+}
+
+TEST_CASE("AurBuildJob doesn't import keys already in the keyring", "[aur_build_job]")
+{
+    TestApp::ensure();
+    FakeTools tools;
+    useSignedSources(tools, { QString(KeyA).toLower() });
+    tools.write("keyring", QByteArray(KeyA) + '\n');
+    AurBuildJob job("foo", tools.config());
+    JobRecorder rec(job);
+
+    buildAfterReview(job, rec);
+    REQUIRE(rec.error.isEmpty());
+    // Lower case in the PKGBUILD, upper case to gpg.
+    REQUIRE(matching(tools.log(), "gpg ")
+            == QStringList { QString("gpg --batch --with-colons --list-keys -- %1").arg(KeyA) });
+    REQUIRE(matching(tools.log(), "--noconfirm").size() == 1);
+}
+
+TEST_CASE("AurBuildJob receives keys without a key file from the keyservers in turn", "[aur_build_job]")
+{
+    TestApp::ensure();
+    FakeTools tools;
+    useSignedSources(tools, { KeyA, KeyB });
+    shipKeyFile(tools, QString(KeyA).toLower() + ".asc", KeyA);
+    tools.touch("keyserver-hkpskeys.example.org");
+    AurBuildJob job("foo", tools.config());
+    JobRecorder rec(job);
+
+    buildAfterReview(job, rec);
+    REQUIRE(rec.error.isEmpty());
+
+    const QString dir = tools.path("cache/aur/foo");
+    const QString list = QString("gpg --batch --with-colons --list-keys -- %1 %2").arg(KeyA, KeyB);
+    REQUIRE(matching(tools.log(), "gpg ")
+            == QStringList { list,
+                             QString("gpg --batch --import -- %1/keys/pgp/%2.asc").arg(dir, QString(KeyA).toLower()),
+                             list,
+                             QString("gpg --batch --recv-keys -- %1").arg(KeyB),
+                             list,
+                             QString("gpg --batch --keyserver hkps://keys.example.org --recv-keys -- %1").arg(KeyB),
+                             list });
+    REQUIRE(matching(tools.log(), "--noconfirm").size() == 1);
+}
+
+TEST_CASE("AurBuildJob fails before makepkg when a key can't be imported", "[aur_build_job]")
+{
+    TestApp::ensure();
+    FakeTools tools;
+    useSignedSources(tools, { KeyA });
+    AurBuildJob job("foo", tools.config());
+    JobRecorder rec(job);
+
+    buildAfterReview(job, rec);
+    REQUIRE(job.stage() == AurBuildJob::Stage::Failed);
+    REQUIRE(rec.error.contains(KeyA));
+    REQUIRE(rec.error.contains(QString("gpg --recv-keys %1").arg(KeyA)));
+    REQUIRE(matching(tools.log(), "--recv-keys").size() == 2);
+    REQUIRE(matching(tools.log(), "makepkg").isEmpty());
+    REQUIRE_FALSE(rec.stages.contains(AurBuildJob::Stage::Building));
+}
+
+TEST_CASE("AurBuildJob passes no invalid validpgpkeys entry to gpg", "[aur_build_job]")
+{
+    TestApp::ensure();
+    FakeTools tools;
+    useSignedSources(tools, { "--homedir=/tmp/x", "5384CE82BA52C83A" });
+    AurBuildJob job("foo", tools.config());
+    JobRecorder rec(job);
+
+    buildAfterReview(job, rec);
+    REQUIRE(rec.error.isEmpty());
+    REQUIRE(matching(tools.log(), "gpg ").isEmpty());
+    REQUIRE(matching(rec.lines, "not a full key fingerprint").size() == 2);
+    REQUIRE_FALSE(rec.stages.contains(AurBuildJob::Stage::ImportingKeys));
 }

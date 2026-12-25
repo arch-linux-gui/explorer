@@ -78,6 +78,9 @@ public:
     [[nodiscard]] bool isComplete() const { return m_localDone && m_remoteDone; }
     [[nodiscard]] bool remoteFailed() const { return !m_remoteError.isEmpty(); }
     [[nodiscard]] const QString& remoteError() const { return m_remoteError; }
+    // The two parts on their own, for callers that merge them differently.
+    [[nodiscard]] const QVector<T>& local() const { return m_local; }
+    [[nodiscard]] const QVector<T>& remote() const { return m_remote; }
 
     // Local results first, then whatever the AUR part returned so far. A failed
     // AUR part contributes nothing but keeps the local results.

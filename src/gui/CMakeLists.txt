@@ -20,6 +20,8 @@ add_library(gui STATIC
     updates_widget.h
     settings_widget.cpp
     settings_widget.h
+    state_reloader.cpp
+    state_reloader.h
     package_card.cpp
     package_card.h
     package_details_dialog.cpp

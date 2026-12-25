@@ -19,6 +19,12 @@ struct AurBuildJobConfig
 {
     QString gitProgram = QStringLiteral("git");
     QString makepkgProgram = QStringLiteral("makepkg");
+    QString gpgProgram = QStringLiteral("gpg");
+    // Keyservers tried, in order, for validpgpkeys that the clone's keys/pgp
+    // doesn't have. Empty string: gpg's own (dirmngr.conf, else its default,
+    // keys.openpgp.org, which serves keys without user IDs unless their
+    // owner verified them, and gpg won't import those).
+    QStringList keyservers { QString(), QStringLiteral("hkps://keyserver.ubuntu.com") };
     // Parent of the per-pkgbase clones. Empty: AurBuildJob::defaultCacheRoot().
     QString cacheRoot;
     QString aurUrl = QStringLiteral("https://aur.archlinux.org");
@@ -38,9 +44,16 @@ struct AurBuildJobConfig
  *     parseSrcInfo(). Read as data: nothing from the AUR runs before review.
  *  3. AwaitingReview: reviewRequested() carries the PKGBUILD and the diff.
  *     Nothing is built until continueBuild() is called.
- *  4. Building: `makepkg --noconfirm` (no -s: dependencies must already be
+ *  4. ImportingKeys, only when .SRCINFO has validpgpkeys: makepkg verifies
+ *     signatures against the user's GnuPG keyring and never imports keys
+ *     (see pgp_keys.h). Missing keys are imported with `gpg --batch --import`
+ *     from the clone's keys/pgp/<FINGERPRINT>.asc, then received with
+ *     `gpg --batch --recv-keys` from each of AurBuildJobConfig::keyservers,
+ *     each step followed by `gpg --batch --with-colons --list-keys`. If a key
+ *     is still missing the job fails and says how to import it by hand.
+ *  5. Building: `makepkg --noconfirm` (no -s: dependencies must already be
  *     installed; see planAurBuild). An "already built" exit is accepted.
- *  5. ListingPackages: `makepkg --packagelist`; finished() gets the files
+ *  6. ListingPackages: `makepkg --packagelist`; finished() gets the files
  *     that exist.
  * Errors end in failed(); cancel() ends in cancelled(). Exactly one of
  * finished/failed/cancelled is emitted per start().
@@ -56,6 +69,7 @@ public:
         Fetching,
         ReadingSrcInfo,
         AwaitingReview,
+        ImportingKeys,
         Building,
         ListingPackages,
         Finished,
@@ -119,6 +133,9 @@ private:
     void fetch();
     void pull();
     void readSrcInfo();
+    // Lists m_pgpKeys; imports or receives the missing ones (attempt 0: the
+    // clone's key files, then keyservers[attempt - 1]) and checks again.
+    void checkKeys(int attempt);
     void build();
     void listPackages();
 
@@ -132,6 +149,8 @@ private:
     QString m_oldHead;
     QString m_diff;
     SrcInfo m_srcinfo;
+    // Valid validpgpkeys of m_srcinfo.
+    QStringList m_pgpKeys;
 };
 
 #endif  // AUR_BUILD_JOB_H
