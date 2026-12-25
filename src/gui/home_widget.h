@@ -16,8 +16,8 @@ class PackageGrid;
  * @brief Widget displaying featured packages on the home screen.
  *
  * libalpm is only used on the thread pool: m_featuredWatcher resolves the
- * featured list (repository, version) once, and m_statusWatcher refreshes the
- * installed badges every few seconds. Results arrive through the watchers'
+ * featured list (repository, version) at startup and again on reload(), and
+ * m_statusWatcher refreshes the installed badges every few seconds. Results arrive through the watchers'
  * finished signals on the GUI thread.
  *
  * Memory Management:
@@ -32,6 +32,11 @@ class HomeWidget : public QWidget
 public:
     explicit HomeWidget(QWidget* parent = nullptr);
     ~HomeWidget() override = default;
+
+    // Resolves the featured list again, after StateReloader reopened the
+    // databases: a package found in a newly enabled repository (chaotic-aur)
+    // is shown and installed from there instead of the AUR, and vice versa.
+    void reload();
 
 private:
     struct FeaturedLoad

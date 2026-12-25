@@ -39,6 +39,10 @@ public:
     explicit SearchWidget(QWidget* parent = nullptr);
     ~SearchWidget() override = default;
 
+    // Runs the last search again (if there was one), after StateReloader
+    // reopened the databases: results then name the repositories enabled now.
+    void refresh();
+
 public slots:
     void updateRepositoryList(bool multilibEnabled, bool chaoticAurEnabled = false);
 
@@ -71,6 +75,8 @@ private:
     PackageDetailsLauncher* m_detailsLauncher = nullptr;
 
     CombinedRequest<PackageInfo> m_search;
+    // The query of the last search, for refresh().
+    QString m_lastQuery;
     QSet<QString> m_installed;
     quint64 m_aurRequestId = 0;  // 0: no AUR search in flight
 

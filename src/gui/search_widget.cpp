@@ -94,7 +94,16 @@ void SearchWidget::onSearchClicked()
     }
 
     // A search still running is superseded, not waited for.
+    m_lastQuery = query;
     performSearch(query);
+}
+
+void SearchWidget::refresh()
+{
+    if (!m_lastQuery.isEmpty())
+    {
+        performSearch(m_lastQuery);
+    }
 }
 
 void SearchWidget::performSearch(const QString& query)

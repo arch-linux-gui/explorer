@@ -10,6 +10,7 @@
 #include "partial_upgrade_prompt.h"
 #include "plain_text_log.h"
 #include "progress_view.h"
+#include "state_reloader.h"
 #include "transaction_preview_dialog.h"
 #include <QCoreApplication>
 #include <QDesktopServices>
@@ -86,6 +87,19 @@ PackageDetailsDialog::PackageDetailsDialog(const PackageInfo& info, QWidget* par
             &QFutureWatcher<QVector<UpdateInfo>>::finished,
             this,
             &PackageDetailsDialog::onPendingUpdatesChecked);
+    // After an operation the databases are reopened; only then is the
+    // installed state current.
+    connect(&StateReloader::instance(),
+            &StateReloader::reloaded,
+            this,
+            [this]()
+            {
+                if (!PackageManager::instance().isOperationRunning())
+                {
+                    checkInstallStatus();
+                    updateButtonStates();
+                }
+            });
 }
 
 void PackageDetailsDialog::setupUi()
@@ -723,13 +737,8 @@ void PackageDetailsDialog::onOperationStatus(const QString& text, int percent)
 
 void PackageDetailsDialog::onOperationCompleted(bool success, const QString& message)
 {
-    // Refresh ALPM state so subsequent queries reflect the change
-    AlpmWrapper::instance().release();
-    AlpmWrapper::instance().initialize();
-
-    // Update status and UI
-    checkInstallStatus();
-    updateButtonStates();
+    // The installed state and buttons follow StateReloader::reloaded: the
+    // old databases would still show the state before the operation.
 
     hideProgress();
     m_cancelAurButton->hide();
@@ -758,11 +767,7 @@ void PackageDetailsDialog::onOperationCompleted(bool success, const QString& mes
 
 void PackageDetailsDialog::onOperationError(const QString& error)
 {
-    // Refresh ALPM state (best-effort)
-    AlpmWrapper::instance().release();
-    AlpmWrapper::instance().initialize();
-
-    // Update status and UI
+    // Nothing changed: the current databases are still right.
     checkInstallStatus();
     updateButtonStates();
 

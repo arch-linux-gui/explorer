@@ -6,6 +6,7 @@
 #include "../core/pacman_conf.h"
 #include "../utils/logging.h"
 #include "action_gate.h"
+#include "state_reloader.h"
 #include "system_check_settings.h"
 #include <QFile>
 #include <QHBoxLayout>
@@ -532,7 +533,7 @@ void SettingsWidget::onApplyClicked()
 
 void SettingsWidget::onRepositoryChangeDone(bool success, const QString& message)
 {
-    reloadRepositoryState();
+    afterHelperChange();
     if (!success)
     {
         setStatus(tr("Failed to apply settings."), "status-msg-error");
@@ -577,9 +578,29 @@ void SettingsWidget::reloadRepositoryState()
     }
     if (changed)
     {
-        // Pick up the new repository configuration.
-        AlpmWrapper::instance().refreshDatabases();
+        spdlog::info("Repository configuration changed in pacman.conf");
     }
+}
+
+void SettingsWidget::afterHelperChange()
+{
+    reloadRepositoryState();
+    // pacman.conf or the installed packages (chaotic-keyring,
+    // chaotic-mirrorlist) changed: reopen the databases, so every page shows
+    // the repositories as they are now. Even after a failure, which may have
+    // applied part of the steps.
+    StateReloader::instance().requestReload();
+}
+
+void SettingsWidget::syncWithPacmanConf()
+{
+    // Not while a change is being applied, and never over the user's
+    // unapplied choices.
+    if (isHelperBusy() || hasRepositoryChanges())
+    {
+        return;
+    }
+    reloadRepositoryState();
 }
 
 void SettingsWidget::offerSystemUpgrade()
@@ -715,7 +736,7 @@ void SettingsWidget::onSetupChaoticClicked()
     runHelperSteps({ [this]() { return m_helper->setRepositoryEnabled(QStringLiteral("chaotic-aur"), true); } },
                    [this](bool success, const QString& message)
                    {
-                       reloadRepositoryState();
+                       afterHelperChange();
                        if (!success)
                        {
                            setStatus(tr("Failed to set up Chaotic-AUR."), "status-msg-error");
@@ -779,9 +800,7 @@ void SettingsWidget::onRemoveChaoticClicked()
     runHelperSteps(steps,
                    [this](bool success, const QString& message)
                    {
-                       reloadRepositoryState();
-                       AlpmWrapper::instance().release();
-                       AlpmWrapper::instance().initialize();
+                       afterHelperChange();
                        if (!success)
                        {
                            setStatus(tr("Failed to remove Chaotic-AUR."), "status-msg-error");
@@ -940,8 +959,8 @@ void SettingsWidget::onSystemUpgradeCompleted(bool success, const QString& messa
     m_systemUpgradeRunning = false;
     m_syncReposButton->setEnabled(true);
 
-    // Pick up the new sync databases.
-    AlpmWrapper::instance().refreshDatabases();
+    // StateReloader picks up the new sync databases (every completed
+    // operation reopens them).
 
     if (success)
     {

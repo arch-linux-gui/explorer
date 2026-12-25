@@ -4,6 +4,7 @@
 #include "../utils/logging.h"
 #include "package_details_launcher.h"
 #include "package_grid.h"
+#include "state_reloader.h"
 #include <QDialog>
 #include <QHBoxLayout>
 #include <QPushButton>
@@ -63,7 +64,9 @@ void InstalledWidget::setupUi()
     headerLayout->addWidget(m_countLabel);
 
     auto* refreshButton = new QPushButton("Refresh", this);
-    connect(refreshButton, &QPushButton::clicked, this, &InstalledWidget::refreshPackages);
+    // Reopens the databases first (another pacman may have changed them);
+    // MainWindow calls refreshPackages() once they are reloaded.
+    connect(refreshButton, &QPushButton::clicked, this, []() { StateReloader::instance().requestReload(); });
     headerLayout->addWidget(refreshButton);
 
     mainLayout->addLayout(headerLayout);

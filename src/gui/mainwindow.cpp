@@ -10,6 +10,7 @@
 #include "pkgbuild_review_dialog.h"
 #include "search_widget.h"
 #include "settings_widget.h"
+#include "state_reloader.h"
 #include "system_check_strip.h"
 #include "updates_widget.h"
 #include "utils/version.h"
@@ -194,6 +195,10 @@ void MainWindow::setupUi()
             [this]() { m_tabWidget->setCurrentWidget(m_updatesWidget); });
     connect(m_settingsWidget, &SettingsWidget::multilibStatusChanged, m_checkStrip, &SystemCheckStrip::recheck);
     connect(m_settingsWidget, &SettingsWidget::chaoticAurStatusChanged, m_checkStrip, &SystemCheckStrip::recheck);
+    // Every page follows a reload of the databases: after Chaotic-AUR (or
+    // any repository) is enabled or disabled, after every completed
+    // operation, and on Refresh.
+    connect(&StateReloader::instance(), &StateReloader::reloaded, this, &MainWindow::onStateReloaded);
     // A failed operation's "Set Up Keys" button runs the strip's keyring setup.
     connect(&PackageManager::instance(),
             &PackageManager::keyringSetupRequested,
@@ -202,6 +207,21 @@ void MainWindow::setupUi()
 
     setCentralWidget(central);
     createMenuBar();
+}
+
+void MainWindow::onStateReloaded()
+{
+    // pacman.conf may have changed outside explorer too.
+    m_settingsWidget->syncWithPacmanConf();
+    m_homeWidget->reload();
+    m_searchWidget->refresh();
+    m_installedWidget->refreshPackages();
+    // Not while an operation runs: the Updates page shows its progress, and
+    // its end brings another reload.
+    if (!PackageManager::instance().isOperationRunning())
+    {
+        m_updatesWidget->checkForUpdates();
+    }
 }
 
 void MainWindow::setupAurBackend()
@@ -310,29 +330,9 @@ void MainWindow::createMenuBar()
 
     auto* refreshAction = new QAction("&Refresh", this);
     refreshAction->setShortcut(QKeySequence::Refresh);
-    connect(refreshAction,
-            &QAction::triggered,
-            this,
-            [this]()
-            {
-                int currentIndex = m_tabWidget->currentIndex();
-                if (currentIndex == 0)
-                {
-                    // Home widget refresh
-                }
-                else if (currentIndex == 1)
-                {
-                    // Search widget refresh
-                }
-                else if (currentIndex == 2)
-                {
-                    m_installedWidget->refreshPackages();
-                }
-                else if (currentIndex == 3)
-                {
-                    m_updatesWidget->checkForUpdates();
-                }
-            });
+    // Reopens the databases (pacman.conf, sync and local DBs as they are on
+    // disk now) and reloads every page; never syncs the databases.
+    connect(refreshAction, &QAction::triggered, this, []() { StateReloader::instance().requestReload(); });
     fileMenu->addAction(refreshAction);
 
     fileMenu->addSeparator();
