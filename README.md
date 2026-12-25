@@ -104,6 +104,15 @@ dependency order with `makepkg` (without `-s`) and passes the built files
 to the helper as open file descriptors (`InstallBuilt`). Explorer does not
 use `pkexec` or `sudo` anywhere.
 
+makepkg checks signed sources against your own GnuPG keyring and never
+imports keys, so before building a package whose `.SRCINFO` lists
+`validpgpkeys` (spotify, for example) Explorer adds the missing ones to
+your keyring: from the package's `keys/pgp/<fingerprint>.asc`, otherwise
+with `gpg --recv-keys` from gpg's default keyserver and then
+keyserver.ubuntu.com. Only full fingerprints are used. If a key still
+can't be imported, the build stops before makepkg and says which key to
+import by hand; signature checks are never skipped.
+
 Installing packages that conflict with installed ones goes through
 `InstallRemovingConflicts`: the app sends the packages to install and the
 installed packages you agreed to remove in the confirmation. The helper

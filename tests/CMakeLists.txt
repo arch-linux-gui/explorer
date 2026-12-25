@@ -22,6 +22,7 @@ add_executable(explorer_tests
     test_package_commands.cpp
     test_pacman_conf.cpp
     test_pacman_conf_edit.cpp
+    test_pgp_keys.cpp
     test_partial_upgrade.cpp
     test_progress_tracker.cpp
     test_result_view.cpp

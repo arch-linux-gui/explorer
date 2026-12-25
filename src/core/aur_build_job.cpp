@@ -1,6 +1,7 @@
 #include "aur_build_job.h"
 #include "../utils/logging.h"
 #include "package_commands.h"
+#include "pgp_keys.h"
 
 #include <QDir>
 #include <QFile>
@@ -16,6 +17,10 @@ namespace
 
 // makepkg's E_ALREADY_BUILT: the package file for this version exists.
 constexpr int MakepkgAlreadyBuilt = 13;
+// gpg's exit code for any error, including "a listed key is not in the
+// keyring" and a failed import or receive. Whether the keys are there is
+// decided by listing them afterwards, not by this code.
+constexpr int GpgError = 2;
 constexpr int KillTimeoutMs = 5000;
 
 }  // namespace
@@ -225,7 +230,96 @@ void AurBuildJob::continueBuild()
     {
         return;
     }
-    build();
+
+    const PgpKeys::ValidPgpKeys keys = PgpKeys::validPgpKeys(m_srcinfo);
+    for (const auto& entry : keys.invalid)
+    {
+        emit outputLine(
+            tr("Ignoring validpgpkeys entry \"%1\" of %2: not a full key fingerprint").arg(entry, m_pkgbase));
+    }
+    m_pgpKeys = keys.fingerprints;
+    if (m_pgpKeys.isEmpty())
+    {
+        build();
+        return;
+    }
+
+    setStage(Stage::ImportingKeys);
+    emit outputLine(tr(">> Checking your GnuPG keyring for the PGP keys that the sources of %1 are signed with: %2")
+                        .arg(m_pkgbase, m_pgpKeys.join(", ")));
+    checkKeys(0);
+}
+
+void AurBuildJob::checkKeys(int attempt)
+{
+    const QString dir = buildDirectory();
+    run(
+        m_config.gpgProgram,
+        PgpKeys::listArgs(m_pgpKeys),
+        dir,
+        true,
+        [this, attempt, dir](const QByteArray& out)
+        {
+            const QStringList missing = PgpKeys::missingKeys(m_pgpKeys, QString::fromUtf8(out));
+            if (missing.isEmpty())
+            {
+                build();
+                return;
+            }
+
+            int next = attempt;
+            if (next == 0)
+            {
+                // The AUR package's own copy of its keys, as makepkg --source
+                // exports them. Only files named after a listed fingerprint.
+                const QDir keyDir(dir + QStringLiteral("/keys/pgp"));
+                const QStringList names
+                    = PgpKeys::keyFilesFor(missing, keyDir.entryList(QDir::Files | QDir::NoSymLinks));
+                if (!names.isEmpty())
+                {
+                    QStringList files;
+                    for (const auto& name : names)
+                    {
+                        files.append(keyDir.filePath(name));
+                    }
+                    emit outputLine(
+                        tr(">> Importing PGP keys from %1's keys/pgp: %2").arg(m_pkgbase, names.join(", ")));
+                    run(
+                        m_config.gpgProgram,
+                        PgpKeys::importArgs(files),
+                        dir,
+                        false,
+                        [this](const QByteArray&) { checkKeys(1); },
+                        GpgError);
+                    return;
+                }
+                next = 1;
+            }
+
+            const int index = next - 1;
+            if (index < m_config.keyservers.size())
+            {
+                const QString keyserver = m_config.keyservers.at(index);
+                emit outputLine(
+                    tr(">> Receiving PGP keys %1 from %2")
+                        .arg(missing.join(", "), keyserver.isEmpty() ? tr("gpg's default keyserver") : keyserver));
+                run(
+                    m_config.gpgProgram,
+                    PgpKeys::receiveArgs(missing, keyserver),
+                    dir,
+                    false,
+                    [this, next](const QByteArray&) { checkKeys(next + 1); },
+                    GpgError);
+                return;
+            }
+
+            fail(tr("The sources of %1 are signed with PGP keys that could not be imported into your GnuPG keyring: "
+                    "%2. Neither the package's keys/pgp nor a keyserver provided them (is the internet "
+                    "connection working?). Without them makepkg fails with \"One or more PGP keys could "
+                    "not be verified!\". Import them yourself with: gpg --recv-keys %3")
+                     .arg(m_pkgbase, missing.join(", "), missing.join(' ')));
+        },
+        GpgError);
 }
 
 void AurBuildJob::build()
