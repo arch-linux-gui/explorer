@@ -136,3 +136,74 @@ TEST_CASE("AlpmWrapper lookups are safe before initialize", "[alpm_wrapper]")
     REQUIRE(AlpmWrapper::instance().getForeignPackages().isEmpty());
     REQUIRE(AlpmWrapper::instance().installedPackageNames().isEmpty());
 }
+
+TEST_CASE("AlpmWrapper::reload reads pacman.conf and the databases again", "[alpm_wrapper]")
+{
+    FakeAlpmRoot root;
+    root.addLocal({ "glibc", "2.40-1", { } });
+    root.addSyncDb("core", { { "glibc", "2.40-1", { } } });
+    root.addSyncDb("chaotic-aur", { { "spotify", "1.2-1", { } } });
+    const AlpmConfig paths = root.config();
+
+    QTemporaryDir confDir;
+    REQUIRE(confDir.isValid());
+    const QString confPath = confDir.path() + "/pacman.conf";
+    const auto writeConf = [&](const QStringList& repositories)
+    {
+        QByteArray conf = "[options]\nRootDir = " + paths.rootDir.toUtf8() + "\nDBPath = " + paths.dbPath.toUtf8()
+            + "\nCacheDir = " + paths.cacheDirs.first().toUtf8() + "\n";
+        for (const QString& repo : repositories)
+        {
+            conf += "[" + repo.toUtf8() + "]\nServer = https://example.org/$repo\n";
+        }
+        QFile file(confPath);
+        REQUIRE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        file.write(conf);
+    };
+
+    struct ReleaseAtEnd
+    {
+        ~ReleaseAtEnd() { AlpmWrapper::instance().release(); }
+    } releaseAtEnd;
+    auto& alpm = AlpmWrapper::instance();
+
+    writeConf({ "core" });
+    REQUIRE(alpm.initializeFromFile(confPath));
+    REQUIRE(alpm.getPackageInfo("spotify").name.isEmpty());
+    REQUIRE(alpm.installedPackageNames() == QSet<QString> { "glibc" });
+
+    SECTION("a repository enabled since is used, ahead of the AUR")
+    {
+        writeConf({ "core", "chaotic-aur" });
+        // Not before the reload: libalpm read pacman.conf when it opened.
+        REQUIRE(alpm.getPackageInfo("spotify").name.isEmpty());
+
+        REQUIRE(alpm.reload());
+        const PackageInfo info = alpm.getPackageInfo("spotify");
+        REQUIRE(info.name == "spotify");
+        REQUIRE(info.repository == "chaotic-aur");
+        REQUIRE(alpm.searchPackages("spot").size() == 1);
+
+        // And no longer once it is disabled again.
+        writeConf({ "core" });
+        REQUIRE(alpm.reload());
+        REQUIRE(alpm.getPackageInfo("spotify").name.isEmpty());
+    }
+    SECTION("packages installed since are seen")
+    {
+        root.addLocal({ "spotify", "1.2-1", { } });
+        // libalpm keeps the local database it read.
+        REQUIRE_FALSE(alpm.installedPackageNames().contains("spotify"));
+
+        REQUIRE(alpm.reload());
+        REQUIRE(alpm.installedPackageNames() == QSet<QString> { "glibc", "spotify" });
+    }
+    SECTION("it opens the handle after a release or a failed start")
+    {
+        alpm.release();
+        REQUIRE(alpm.installedPackageNames().isEmpty());
+
+        REQUIRE(alpm.reload());
+        REQUIRE(alpm.installedPackageNames() == QSet<QString> { "glibc" });
+    }
+}

@@ -59,6 +59,8 @@ add_library(core STATIC
     proc_scan.h
     progress_tracker.cpp
     progress_tracker.h
+    reload_scheduler.cpp
+    reload_scheduler.h
     result_view.cpp
     result_view.h
     safe_link.cpp

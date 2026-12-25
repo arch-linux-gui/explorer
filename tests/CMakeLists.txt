@@ -25,6 +25,7 @@ add_executable(explorer_tests
     test_pgp_keys.cpp
     test_partial_upgrade.cpp
     test_progress_tracker.cpp
+    test_reload_scheduler.cpp
     test_result_view.cpp
     test_safe_link.cpp
     test_single_instance.cpp
